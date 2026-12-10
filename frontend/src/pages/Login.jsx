@@ -406,16 +406,6 @@ export default function Login({ initialNotice = '' }) {
     });
   };
 
-  const handleCreateAccountClick = (e) => {
-    e.preventDefault();
-    setStatusNotice({
-      type: 'info',
-      title: 'Registration Page Coming Next',
-      message:
-        'The registration route (/register) is reserved for the next development phase and is not active yet.',
-    });
-  };
-
   return (
     <Motion.div
       variants={pageVariants}
@@ -725,7 +715,6 @@ export default function Login({ initialNotice = '' }) {
                   New to LabOps AI?{' '}
                   <Link
                     to="/register"
-                    onClick={handleCreateAccountClick}
                     className="font-semibold text-[#22D3EE] transition-colors hover:text-[#38BDF8] focus:outline-none focus-visible:underline"
                   >
                     Create an Account
