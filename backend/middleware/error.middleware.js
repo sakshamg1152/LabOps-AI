@@ -19,15 +19,29 @@ export const errorHandler = (err, req, res, next) => {
     let message = "Internal Server Error";
 
     if (err instanceof ApiError) {
-        statusCode = err.statusCode;
-        message = err.message;
-    } else if (err.type === "entity.parse.failed") {
-        statusCode = 400;
-        message = "Invalid JSON request body";
-    } else if (err.type === "entity.too.large") {
-        statusCode = 413;
-        message = "Request body is too large";
-    }
+    statusCode = err.statusCode;
+    message = err.message;
+
+} else if (err.code === 11000) {
+    statusCode = 409;
+    message = "A record with these details already exists";
+
+} else if (err.name === "ValidationError") {
+    statusCode = 400;
+    message = "Invalid document data";
+
+} else if (err.name === "CastError") {
+    statusCode = 400;
+    message = "Invalid data format";
+
+} else if (err.type === "entity.parse.failed") {
+    statusCode = 400;
+    message = "Invalid JSON request body";
+
+} else if (err.type === "entity.too.large") {
+    statusCode = 413;
+    message = "Request body is too large";
+}
 
     if (
         !Number.isInteger(statusCode) ||

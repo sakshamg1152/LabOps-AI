@@ -22,7 +22,8 @@ const connectDB = async () => {
 
     const connectionInstance = await mongoose.connect(uri, {
         serverSelectionTimeoutMS: 10000,
-        maxPoolSize: 10
+        maxPoolSize: 10,
+        autoIndex: false
     });
 
     console.log(
