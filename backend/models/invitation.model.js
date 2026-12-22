@@ -71,7 +71,7 @@ const invitationSchema = new mongoose.Schema(
             type: mongoose.Schema.Types.ObjectId,
             ref: "User",
             default: null
-        }
+        },
     },
     {
         timestamps: true,
@@ -90,6 +90,16 @@ invitationSchema.index({
     email: 1,
     status: 1
 });
+
+invitationSchema.index(
+    { collegeId: 1, email: 1 },
+    {
+        unique: true,
+        partialFilterExpression: {
+            status: "pending"
+        }
+    }
+);
 
 
 invitationSchema.statics.generateToken = function () {

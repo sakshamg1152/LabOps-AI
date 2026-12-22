@@ -80,6 +80,12 @@ const membershipSchema = new mongoose.Schema(
             }
         },
 
+        invitationId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "Invitation",
+            default: null
+        },
+
         approvedBy: {
             type: mongoose.Schema.Types.ObjectId,
             ref: "User",

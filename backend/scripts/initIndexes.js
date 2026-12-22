@@ -8,6 +8,9 @@ import User from "../models/user.model.js";
 import College from "../models/college.model.js";
 import Membership from "../models/membership.model.js";
 import Invitation from "../models/invitation.model.js";
+import EmailVerification from "../models/emailVerification.model.js";
+import Laboratory from "../models/laboratory.model.js";
+import Equipment from "../models/equipment.model.js";
 
 const initializeIndexes = async () => {
     try {
@@ -17,7 +20,10 @@ const initializeIndexes = async () => {
             User,
             College,
             Membership,
-            Invitation
+            Invitation,
+            EmailVerification,
+            Laboratory,
+            Equipment
         ];
 
         for (const model of models) {

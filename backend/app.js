@@ -4,6 +4,15 @@ import cors from "cors";
 
 import healthRoutes from "./routes/health.routes.js";
 import testRoutes from "./routes/test.routes.js";
+import authRoutes from "./routes/auth.routes.js";
+import cookieParser from "cookie-parser";
+import { verifyOrigin } from "./middleware/origin.middleware.js";
+import membershipRoutes from "./routes/membership.routes.js";
+import invitationRoutes from "./routes/invitation.routes.js";
+import laboratoryRoutes from "./routes/laboratory.routes.js";
+import equipmentRoutes from "./routes/equipment.routes.js";
+import dashboardRoutes from "./routes/dashboard.routes.js";
+import collegeRoutes from "./routes/college.routes.js";
 
 import {
     notFound,
@@ -30,6 +39,8 @@ app.use(cors({
 // Body parsing middleware
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
+app.use(cookieParser());
+app.use(verifyOrigin);
 
 // Root route
 app.get("/", (req, res) => {
@@ -38,6 +49,13 @@ app.get("/", (req, res) => {
 
 // API routes
 app.use("/api/health", healthRoutes);
+app.use("/api/auth", authRoutes);
+app.use("/api/memberships", membershipRoutes);
+app.use("/api/invitations", invitationRoutes);
+app.use("/api/laboratories", laboratoryRoutes);
+app.use("/api/equipment", equipmentRoutes);
+app.use("/api/dashboard", dashboardRoutes);
+app.use("/api/colleges", collegeRoutes);
 
 // Temporary development routes
 if (process.env.NODE_ENV === "development") {

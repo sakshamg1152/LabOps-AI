@@ -58,9 +58,12 @@ export const errorHandler = (err, req, res, next) => {
         message
     };
 
-    if (process.env.NODE_ENV === "development") {
-        response.stack = err.stack;
-    }
+    if (
+    process.env.NODE_ENV === "development" &&
+    statusCode >= 500
+) {
+    response.stack = err.stack;
+}
 
     if (statusCode >= 500) {
         console.error(err.name, err.stack);

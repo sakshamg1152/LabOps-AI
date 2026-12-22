@@ -57,7 +57,12 @@ const userSchema = new mongoose.Schema(
         lastLoginAt: {
             type: Date,
             default: null
-        }
+        },
+        
+        lastVerificationEmailRequestedAt: {
+            type: Date,
+            default: null
+        },
     },
     {
         timestamps: true,
