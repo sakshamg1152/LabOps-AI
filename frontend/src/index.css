@@ -76,3 +76,30 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Printable QR Equipment Label */
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+  body * {
+    visibility: hidden !important;
+  }
+  #qr-printable-label,
+  #qr-printable-label * {
+    visibility: visible !important;
+  }
+  #qr-printable-label {
+    position: fixed !important;
+    left: 50% !important;
+    top: 50% !important;
+    transform: translate(-50%, -50%) !important;
+    width: 340px !important;
+    background: #ffffff !important;
+    color: #080F1C !important;
+    border: 1px solid #CBD5E1 !important;
+    box-shadow: none !important;
+    padding: 24px !important;
+  }
+}

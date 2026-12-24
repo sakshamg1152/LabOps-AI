@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion as Motion } from 'framer-motion';
 import {
   AlertCircle,
@@ -14,12 +14,20 @@ import {
   Info,
   Loader2,
   Lock,
+  LogOut,
   Mail,
   Microscope,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Wrench,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import {
+  formatRoleLabel,
+  getDashboardPathByRole,
+  getSafeScanRedirectPath,
+} from '../utils/rolePaths';
 
 /* -------------------------------------------------------------------------- */
 /* Animation Variants                                                         */
@@ -60,6 +68,76 @@ const BRAND_BENEFITS = [
 ];
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function buildLoginErrorNotice(err) {
+  if (!err?.response) {
+    return {
+      type: 'error',
+      title: 'Connection Error',
+      message: 'Unable to connect to the server. Please check your network and try again.',
+      requiresVerification: false,
+    };
+  }
+
+  const status = err.response.status;
+  const responseData = err.response.data;
+  const backendMessage = responseData?.message || err.message || '';
+
+  if (status === 401) {
+    return {
+      type: 'error',
+      title: 'Authentication Failed',
+      message: backendMessage || 'Invalid email or password.',
+      requiresVerification: false,
+    };
+  }
+
+  if (status === 403) {
+    const requiresVerification =
+      responseData?.data?.requiresEmailVerification === true ||
+      responseData?.code === 'EMAIL_NOT_VERIFIED' ||
+      responseData?.code === 'EMAIL_VERIFICATION_REQUIRED' ||
+      /verif(y|ication)/i.test(backendMessage);
+
+    return {
+      type: 'error',
+      title: requiresVerification ? 'Email Verification Required' : 'Access Restricted',
+      message:
+        backendMessage ||
+        'Your account cannot sign in right now. Please check verification or approval status.',
+      requiresVerification,
+    };
+  }
+
+  if (status === 409) {
+    return {
+      type: 'error',
+      title: 'College Selection Required',
+      message:
+        backendMessage ||
+        'Multiple college memberships were found for this account. College selection is required.',
+      requiresVerification: false,
+    };
+  }
+
+  if (status === 429) {
+    return {
+      type: 'error',
+      title: 'Too Many Attempts',
+      message:
+        backendMessage || 'Too many login requests. Please wait a moment and try again.',
+      requiresVerification: false,
+    };
+  }
+
+  return {
+    type: 'error',
+    title: 'Sign-In Error',
+    message:
+      backendMessage || 'An unexpected server error occurred while signing in. Please try again.',
+    requiresVerification: false,
+  };
+}
 
 /* -------------------------------------------------------------------------- */
 /* Brand Mark SVG (Matches LandingPage.jsx)                                   */
@@ -312,18 +390,46 @@ function LoginCoreVisualization() {
 /* Login Page Component                                                       */
 /* -------------------------------------------------------------------------- */
 
-export default function Login({ initialNotice = '' }) {
+export default function Login() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const { user, membership, isAuthenticated, isLoading, error, login, logout, clearError } =
+    useAuth();
+
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [focusedField, setFocusedField] = useState(null);
   const [errors, setErrors] = useState({ email: '', password: '' });
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [statusNotice, setStatusNotice] = useState(
-    initialNotice
-      ? { type: 'info', title: 'Module Pending', message: initialNotice }
-      : null
-  );
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const [statusNotice, setStatusNotice] = useState(null);
+  const [dismissedSessionNotice, setDismissedSessionNotice] = useState(false);
+  const [logoutError, setLogoutError] = useState('');
+
+  // Redirect already authenticated users once session restoration completes
+  const roleDashboardPath = getDashboardPathByRole(membership?.role);
+  const safeScanRedirectPath = getSafeScanRedirectPath(location.state?.from);
+
+  if (!isLoading && isAuthenticated && (safeScanRedirectPath || roleDashboardPath)) {
+    return <Navigate to={safeScanRedirectPath || roleDashboardPath} replace />;
+  }
+
+  const sessionExpiredNotice =
+    !dismissedSessionNotice &&
+    !statusNotice &&
+    (location.state?.sessionExpired || (error?.type === 'auth' && error?.status === 401))
+      ? {
+          type: 'info',
+          title: 'Session Expired',
+          message:
+            error?.message ||
+            'Your session has expired or is no longer valid. Please sign in again.',
+          requiresVerification: false,
+        }
+      : null;
+
+  const activeNotice = statusNotice || sessionExpiredNotice;
 
   const validateForm = () => {
     const nextErrors = { email: '', password: '' };
@@ -353,6 +459,8 @@ export default function Login({ initialNotice = '' }) {
       }
     }
     if (statusNotice) setStatusNotice(null);
+    if (!dismissedSessionNotice) setDismissedSessionNotice(true);
+    if (error) clearError();
   };
 
   const handlePasswordChange = (e) => {
@@ -362,12 +470,17 @@ export default function Login({ initialNotice = '' }) {
       setErrors((prev) => ({ ...prev, password: '' }));
     }
     if (statusNotice) setStatusNotice(null);
+    if (!dismissedSessionNotice) setDismissedSessionNotice(true);
+    if (error) clearError();
   };
 
-  // Prepared async submit handler for future Axios REST API integration
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (isSubmitting) return;
+
     setStatusNotice(null);
+    setDismissedSessionNotice(true);
+    setLogoutError('');
 
     if (!validateForm()) {
       return;
@@ -376,33 +489,51 @@ export default function Login({ initialNotice = '' }) {
     setIsSubmitting(true);
 
     try {
-      // Future backend integration hook:
-      // const response = await axios.post('/api/auth/login', { email: email.trim(), password });
-      await new Promise((resolve) => setTimeout(resolve, 650));
+      const responseBody = await login({
+        email: email.trim(),
+        password,
+      });
 
-      setStatusNotice({
-        type: 'pending',
-        title: 'Authentication Integration Pending',
-        message:
-          'Credentials validated on the frontend. Backend authentication API is not yet connected — no session was created and no redirect occurred.',
-      });
-    } catch {
-      setStatusNotice({
-        type: 'error',
-        title: 'Sign-In Unavailable',
-        message: 'Unable to process login request right now. Please try again.',
-      });
+      setPassword('');
+      setErrors({ email: '', password: '' });
+
+      const targetPath =
+        safeScanRedirectPath || getDashboardPathByRole(responseBody?.data?.membership?.role);
+      if (targetPath) {
+        navigate(targetPath, { replace: true });
+      }
+    } catch (err) {
+      setStatusNotice(buildLoginErrorNotice(err));
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const handleForgotPasswordClick = () => {
-    setStatusNotice({
-      type: 'info',
-      title: 'Password Recovery Unavailable',
-      message:
-        'Forgot-password recovery will be enabled once backend email and authentication endpoints are connected.',
+  const handleUnknownRoleLogout = async () => {
+    if (isLoggingOut) return;
+    setLogoutError('');
+    setIsLoggingOut(true);
+
+    try {
+      await logout();
+      navigate('/login', { replace: true });
+    } catch (err) {
+      setLogoutError(
+        err?.response?.data?.message ||
+          err?.message ||
+          'Unable to sign out right now. Your session may still be active.'
+      );
+    } finally {
+      setIsLoggingOut(false);
+    }
+  };
+
+  const handleGoToCheckEmail = () => {
+    navigate('/check-email', {
+      state: {
+        email: email.trim(),
+        verificationEmailSent: true,
+      },
     });
   };
 
@@ -451,7 +582,7 @@ export default function Login({ initialNotice = '' }) {
       {/* Split-Screen Main Content */}
       <main className="relative z-10 flex-1 flex items-center">
         <div className="mx-auto grid w-full max-w-7xl grid-cols-1 items-center gap-10 px-4 py-8 sm:px-6 sm:py-12 lg:grid-cols-12 lg:gap-12 lg:px-8">
-          {/* RIGHT SECTION (Form) — Prioritized first on mobile via order-1, placed right on lg+ */}
+          {/* RIGHT SECTION (Login Form or Session Restore Loader) */}
           <section
             aria-label="Login Form"
             className="order-1 lg:order-2 lg:col-span-6 flex justify-center"
@@ -462,268 +593,338 @@ export default function Login({ initialNotice = '' }) {
               animate="visible"
               className="w-full max-w-md rounded-2xl border border-slate-800/90 bg-[#111C2E]/88 p-6 sm:p-8 shadow-2xl shadow-black/40 backdrop-blur-xl"
             >
-              {/* Card Header */}
-              <Motion.div variants={formItemVariants}>
-                <div className="mb-4 inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[#22D3EE]/35 bg-[#22D3EE]/10">
-                  <ShieldCheck className="h-5 w-5 text-[#22D3EE]" />
-                </div>
-                <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#F1F5F9]">
-                  Welcome Back
-                </h1>
-                <p className="mt-1.5 text-sm text-[#94A3B8]">
-                  Sign in to your LabOps AI workspace.
-                </p>
-              </Motion.div>
-
-              {/* Temporary / Status Notice Banner */}
               <AnimatePresence mode="wait">
-                {statusNotice && (
+                {isLoading ? (
                   <Motion.div
-                    key={statusNotice.title}
-                    initial={{ opacity: 0, y: -8, height: 0 }}
-                    animate={{ opacity: 1, y: 0, height: 'auto' }}
-                    exit={{ opacity: 0, y: -8, height: 0 }}
-                    transition={{ duration: 0.25 }}
-                    role="status"
-                    aria-live="polite"
-                    className={`mt-5 overflow-hidden rounded-xl border p-3.5 text-xs ${
-                      statusNotice.type === 'error'
-                        ? 'border-[#EF4444]/45 bg-[#EF4444]/10 text-[#FCA5A5]'
-                        : statusNotice.type === 'pending'
-                        ? 'border-[#F59E0B]/45 bg-[#F59E0B]/10 text-[#FDE68A]'
-                        : 'border-[#22D3EE]/40 bg-[#22D3EE]/10 text-[#BAE6FD]'
-                    }`}
+                    key="session-loading"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    className="flex flex-col items-center justify-center py-12 text-center"
                   >
-                    <div className="flex items-start gap-2.5">
-                      <Info className="mt-0.5 h-4 w-4 shrink-0" />
-                      <div>
-                        <p className="font-semibold text-[#F1F5F9]">{statusNotice.title}</p>
-                        <p className="mt-1 leading-relaxed text-[#94A3B8] sm:text-current/90">
-                          {statusNotice.message}
-                        </p>
-                      </div>
+                    <Loader2 className="h-8 w-8 animate-spin text-[#22D3EE]" />
+                    <p className="mt-4 font-display text-base font-semibold text-[#F1F5F9]">
+                      Checking Session Status
+                    </p>
+                    <p className="mt-1 text-xs text-[#94A3B8]">
+                      Restoring your active LabOps AI workspace session...
+                    </p>
+                  </Motion.div>
+                ) : isAuthenticated && !roleDashboardPath ? (
+                  /* Safe fallback if authenticated user has an unrecognized role */
+                  <Motion.div
+                    key="unknown-role"
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    className="space-y-4 text-center"
+                  >
+                    <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-[#EF4444]/40 bg-[#EF4444]/15">
+                      <ShieldAlert className="h-6 w-6 text-[#EF4444]" />
                     </div>
+                    <h1 className="font-display text-xl font-bold text-[#F1F5F9]">
+                      Workspace Role Unavailable
+                    </h1>
+                    <p className="text-xs leading-relaxed text-[#94A3B8]">
+                      Signed in as{' '}
+                      <span className="font-semibold text-[#F1F5F9]">{user?.fullName}</span>, but
+                      role ({formatRoleLabel(membership?.role)}) has no configured dashboard route.
+                    </p>
+                    {logoutError && (
+                      <p role="alert" className="text-xs text-[#FCA5A5]">
+                        {logoutError}
+                      </p>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleUnknownRoleLogout}
+                      disabled={isLoggingOut}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-[#080F1C]/90 px-4 py-2.5 text-sm font-semibold text-[#F1F5F9] transition-colors hover:border-[#EF4444]/60 hover:text-[#FCA5A5] disabled:opacity-70"
+                    >
+                      {isLoggingOut ? (
+                        <>
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                          Signing Out...
+                        </>
+                      ) : (
+                        <>
+                          <LogOut className="h-4 w-4" />
+                          Log Out
+                        </>
+                      )}
+                    </button>
+                  </Motion.div>
+                ) : (
+                  <Motion.div
+                    key="login-form-view"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                  >
+                    {/* Card Header */}
+                    <Motion.div variants={formItemVariants}>
+                      <div className="mb-4 inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[#22D3EE]/35 bg-[#22D3EE]/10">
+                        <ShieldCheck className="h-5 w-5 text-[#22D3EE]" />
+                      </div>
+                      <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#F1F5F9]">
+                        Welcome Back
+                      </h1>
+                      <p className="mt-1.5 text-sm text-[#94A3B8]">
+                        Sign in to your LabOps AI workspace.
+                      </p>
+                    </Motion.div>
+
+                    {/* Status / Error Notice Banner */}
+                    <AnimatePresence mode="wait">
+                      {activeNotice && (
+                        <Motion.div
+                          key={activeNotice.title + activeNotice.message}
+                          initial={{ opacity: 0, y: -8, height: 0 }}
+                          animate={{ opacity: 1, y: 0, height: 'auto' }}
+                          exit={{ opacity: 0, y: -8, height: 0 }}
+                          transition={{ duration: 0.25 }}
+                          role={activeNotice.type === 'error' ? 'alert' : 'status'}
+                          aria-live="polite"
+                          className={`mt-5 overflow-hidden rounded-xl border p-3.5 text-xs ${
+                            activeNotice.type === 'error'
+                              ? 'border-[#EF4444]/45 bg-[#EF4444]/10 text-[#FCA5A5]'
+                              : 'border-[#22D3EE]/40 bg-[#22D3EE]/10 text-[#BAE6FD]'
+                          }`}
+                        >
+                          <div className="flex items-start gap-2.5">
+                            {activeNotice.type === 'error' ? (
+                              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#EF4444]" />
+                            ) : (
+                              <Info className="mt-0.5 h-4 w-4 shrink-0" />
+                            )}
+                            <div className="flex-1">
+                              <p className="font-semibold text-[#F1F5F9]">{activeNotice.title}</p>
+                              <p className="mt-1 leading-relaxed">{activeNotice.message}</p>
+                              {activeNotice.requiresVerification && (
+                                <button
+                                  type="button"
+                                  onClick={handleGoToCheckEmail}
+                                  className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg border border-[#22D3EE]/50 bg-[#080F1C]/80 px-3 py-1.5 text-xs font-semibold text-[#22D3EE] transition-colors hover:bg-[#22D3EE]/15"
+                                >
+                                  Go to Email Verification
+                                  <ArrowRight className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </Motion.div>
+                      )}
+                    </AnimatePresence>
+
+                    {/* Login Form */}
+                    <form onSubmit={handleSubmit} noValidate className="mt-6 space-y-5">
+                      {/* Institutional Email */}
+                      <Motion.div variants={formItemVariants}>
+                        <label
+                          htmlFor="login-email"
+                          className="block text-xs font-medium uppercase tracking-wider text-[#94A3B8]"
+                        >
+                          Institutional Email
+                        </label>
+                        <div
+                          className={`mt-2 relative flex items-center rounded-xl border bg-[#080F1C]/90 transition-all duration-200 ${
+                            errors.email
+                              ? 'border-[#EF4444] ring-2 ring-[#EF4444]/20'
+                              : focusedField === 'email'
+                              ? 'border-[#22D3EE] ring-2 ring-[#22D3EE]/20'
+                              : 'border-slate-700/80 hover:border-slate-600'
+                          }`}
+                        >
+                          <Mail
+                            className={`ml-3.5 h-4 w-4 shrink-0 transition-colors ${
+                              errors.email
+                                ? 'text-[#EF4444]'
+                                : focusedField === 'email'
+                                ? 'text-[#22D3EE]'
+                                : 'text-[#94A3B8]'
+                            }`}
+                            aria-hidden="true"
+                          />
+                          <input
+                            id="login-email"
+                            name="email"
+                            type="email"
+                            autoComplete="email"
+                            value={email}
+                            onChange={handleEmailChange}
+                            onFocus={() => setFocusedField('email')}
+                            onBlur={() => setFocusedField(null)}
+                            placeholder="you@university.edu"
+                            aria-invalid={Boolean(errors.email)}
+                            aria-describedby={errors.email ? 'login-email-error' : undefined}
+                            className="w-full bg-transparent px-3 py-3 text-sm text-[#F1F5F9] placeholder:text-[#94A3B8]/60 focus:outline-none"
+                          />
+                        </div>
+
+                        <AnimatePresence>
+                          {errors.email && (
+                            <Motion.p
+                              id="login-email-error"
+                              role="alert"
+                              initial={{ opacity: 0, y: -4 }}
+                              animate={{ opacity: 1, y: 0 }}
+                              exit={{ opacity: 0, y: -4 }}
+                              transition={{ duration: 0.2 }}
+                              className="mt-1.5 flex items-center gap-1.5 text-xs text-[#EF4444]"
+                            >
+                              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                              {errors.email}
+                            </Motion.p>
+                          )}
+                        </AnimatePresence>
+                      </Motion.div>
+
+                      {/* Password */}
+                      <Motion.div variants={formItemVariants}>
+                        <label
+                          htmlFor="login-password"
+                          className="block text-xs font-medium uppercase tracking-wider text-[#94A3B8]"
+                        >
+                          Password
+                        </label>
+                        <div
+                          className={`mt-2 relative flex items-center rounded-xl border bg-[#080F1C]/90 transition-all duration-200 ${
+                            errors.password
+                              ? 'border-[#EF4444] ring-2 ring-[#EF4444]/20'
+                              : focusedField === 'password'
+                              ? 'border-[#22D3EE] ring-2 ring-[#22D3EE]/20'
+                              : 'border-slate-700/80 hover:border-slate-600'
+                          }`}
+                        >
+                          <Lock
+                            className={`ml-3.5 h-4 w-4 shrink-0 transition-colors ${
+                              errors.password
+                                ? 'text-[#EF4444]'
+                                : focusedField === 'password'
+                                ? 'text-[#22D3EE]'
+                                : 'text-[#94A3B8]'
+                            }`}
+                            aria-hidden="true"
+                          />
+                          <input
+                            id="login-password"
+                            name="password"
+                            type={showPassword ? 'text' : 'password'}
+                            autoComplete="current-password"
+                            value={password}
+                            onChange={handlePasswordChange}
+                            onFocus={() => setFocusedField('password')}
+                            onBlur={() => setFocusedField(null)}
+                            placeholder="Enter your password"
+                            aria-invalid={Boolean(errors.password)}
+                            aria-describedby={errors.password ? 'login-password-error' : undefined}
+                            className="w-full bg-transparent px-3 py-3 text-sm text-[#F1F5F9] placeholder:text-[#94A3B8]/60 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowPassword((prev) => !prev)}
+                            aria-label={showPassword ? 'Hide password' : 'Show password'}
+                            aria-pressed={showPassword}
+                            className="mr-2 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#94A3B8] transition-colors hover:bg-slate-800/80 hover:text-[#22D3EE] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE]"
+                          >
+                            <AnimatePresence mode="wait" initial={false}>
+                              <Motion.span
+                                key={showPassword ? 'hide' : 'show'}
+                                initial={{ opacity: 0, scale: 0.85 }}
+                                animate={{ opacity: 1, scale: 1 }}
+                                exit={{ opacity: 0, scale: 0.85 }}
+                                transition={{ duration: 0.15 }}
+                                className="flex items-center justify-center"
+                              >
+                                {showPassword ? (
+                                  <EyeOff className="h-4 w-4" />
+                                ) : (
+                                  <Eye className="h-4 w-4" />
+                                )}
+                              </Motion.span>
+                            </AnimatePresence>
+                          </button>
+                        </div>
+
+                        <AnimatePresence>
+                          {errors.password && (
+                            <Motion.p
+                              id="login-password-error"
+                              role="alert"
+                              initial={{ opacity: 0, y: -4 }}
+                              animate={{ opacity: 1, y: 0 }}
+                              exit={{ opacity: 0, y: -4 }}
+                              transition={{ duration: 0.2 }}
+                              className="mt-1.5 flex items-center gap-1.5 text-xs text-[#EF4444]"
+                            >
+                              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                              {errors.password}
+                            </Motion.p>
+                          )}
+                        </AnimatePresence>
+                      </Motion.div>
+
+                      {/* Submit Button */}
+                      <Motion.div variants={formItemVariants}>
+                        <Motion.button
+                          type="submit"
+                          disabled={isSubmitting}
+                          whileHover={isSubmitting ? undefined : { scale: 1.015, y: -1 }}
+                          whileTap={isSubmitting ? undefined : { scale: 0.985 }}
+                          className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#22D3EE] px-5 py-3.5 text-sm font-semibold text-[#080F1C] shadow-lg shadow-[#22D3EE]/20 transition-colors hover:bg-[#38BDF8] disabled:cursor-not-allowed disabled:opacity-75 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE] focus-visible:ring-offset-2 focus-visible:ring-offset-[#111C2E]"
+                        >
+                          <AnimatePresence mode="wait" initial={false}>
+                            {isSubmitting ? (
+                              <Motion.span
+                                key="loading"
+                                initial={{ opacity: 0 }}
+                                animate={{ opacity: 1 }}
+                                exit={{ opacity: 0 }}
+                                transition={{ duration: 0.15 }}
+                                className="flex items-center gap-2"
+                              >
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                                Signing In...
+                              </Motion.span>
+                            ) : (
+                              <Motion.span
+                                key="idle"
+                                initial={{ opacity: 0 }}
+                                animate={{ opacity: 1 }}
+                                exit={{ opacity: 0 }}
+                                transition={{ duration: 0.15 }}
+                                className="flex items-center gap-2"
+                              >
+                                Sign In
+                                <ArrowRight className="h-4 w-4" />
+                              </Motion.span>
+                            )}
+                          </AnimatePresence>
+                        </Motion.button>
+                      </Motion.div>
+                    </form>
+
+                    {/* Create an Account & Unified Role Note */}
+                    <Motion.div
+                      variants={formItemVariants}
+                      className="mt-6 border-t border-slate-800/80 pt-5 text-center"
+                    >
+                      <p className="text-xs text-[#94A3B8]">
+                        New to LabOps AI?{' '}
+                        <Link
+                          to="/register"
+                          className="font-semibold text-[#22D3EE] transition-colors hover:text-[#38BDF8] focus:outline-none focus-visible:underline"
+                        >
+                          Create an Account
+                        </Link>
+                      </p>
+                      <p className="mt-3 font-mono-tech text-[10px] leading-relaxed text-[#94A3B8]/80">
+                        Unified sign-in for Administrators, Faculty, Lab Assistants, Technicians
+                        &amp; Students.
+                      </p>
+                    </Motion.div>
                   </Motion.div>
                 )}
               </AnimatePresence>
-
-              {/* Login Form */}
-              <form onSubmit={handleSubmit} noValidate className="mt-6 space-y-5">
-                {/* Institutional Email */}
-                <Motion.div variants={formItemVariants}>
-                  <label
-                    htmlFor="login-email"
-                    className="block text-xs font-medium uppercase tracking-wider text-[#94A3B8]"
-                  >
-                    Institutional Email
-                  </label>
-                  <div
-                    className={`mt-2 relative flex items-center rounded-xl border bg-[#080F1C]/90 transition-all duration-200 ${
-                      errors.email
-                        ? 'border-[#EF4444] ring-2 ring-[#EF4444]/20'
-                        : focusedField === 'email'
-                        ? 'border-[#22D3EE] ring-2 ring-[#22D3EE]/20'
-                        : 'border-slate-700/80 hover:border-slate-600'
-                    }`}
-                  >
-                    <Mail
-                      className={`ml-3.5 h-4 w-4 shrink-0 transition-colors ${
-                        errors.email
-                          ? 'text-[#EF4444]'
-                          : focusedField === 'email'
-                          ? 'text-[#22D3EE]'
-                          : 'text-[#94A3B8]'
-                      }`}
-                      aria-hidden="true"
-                    />
-                    <input
-                      id="login-email"
-                      name="email"
-                      type="email"
-                      autoComplete="email"
-                      value={email}
-                      onChange={handleEmailChange}
-                      onFocus={() => setFocusedField('email')}
-                      onBlur={() => setFocusedField(null)}
-                      placeholder="you@university.edu"
-                      aria-invalid={Boolean(errors.email)}
-                      aria-describedby={errors.email ? 'login-email-error' : undefined}
-                      className="w-full bg-transparent px-3 py-3 text-sm text-[#F1F5F9] placeholder:text-[#94A3B8]/60 focus:outline-none"
-                    />
-                  </div>
-
-                  <AnimatePresence>
-                    {errors.email && (
-                      <Motion.p
-                        id="login-email-error"
-                        role="alert"
-                        initial={{ opacity: 0, y: -4 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, y: -4 }}
-                        transition={{ duration: 0.2 }}
-                        className="mt-1.5 flex items-center gap-1.5 text-xs text-[#EF4444]"
-                      >
-                        <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                        {errors.email}
-                      </Motion.p>
-                    )}
-                  </AnimatePresence>
-                </Motion.div>
-
-                {/* Password */}
-                <Motion.div variants={formItemVariants}>
-                  <label
-                    htmlFor="login-password"
-                    className="block text-xs font-medium uppercase tracking-wider text-[#94A3B8]"
-                  >
-                    Password
-                  </label>
-                  <div
-                    className={`mt-2 relative flex items-center rounded-xl border bg-[#080F1C]/90 transition-all duration-200 ${
-                      errors.password
-                        ? 'border-[#EF4444] ring-2 ring-[#EF4444]/20'
-                        : focusedField === 'password'
-                        ? 'border-[#22D3EE] ring-2 ring-[#22D3EE]/20'
-                        : 'border-slate-700/80 hover:border-slate-600'
-                    }`}
-                  >
-                    <Lock
-                      className={`ml-3.5 h-4 w-4 shrink-0 transition-colors ${
-                        errors.password
-                          ? 'text-[#EF4444]'
-                          : focusedField === 'password'
-                          ? 'text-[#22D3EE]'
-                          : 'text-[#94A3B8]'
-                      }`}
-                      aria-hidden="true"
-                    />
-                    <input
-                      id="login-password"
-                      name="password"
-                      type={showPassword ? 'text' : 'password'}
-                      autoComplete="current-password"
-                      value={password}
-                      onChange={handlePasswordChange}
-                      onFocus={() => setFocusedField('password')}
-                      onBlur={() => setFocusedField(null)}
-                      placeholder="Enter your password"
-                      aria-invalid={Boolean(errors.password)}
-                      aria-describedby={errors.password ? 'login-password-error' : undefined}
-                      className="w-full bg-transparent px-3 py-3 text-sm text-[#F1F5F9] placeholder:text-[#94A3B8]/60 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((prev) => !prev)}
-                      aria-label={showPassword ? 'Hide password' : 'Show password'}
-                      aria-pressed={showPassword}
-                      className="mr-2 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#94A3B8] transition-colors hover:bg-slate-800/80 hover:text-[#22D3EE] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE]"
-                    >
-                      <AnimatePresence mode="wait" initial={false}>
-                        <Motion.span
-                          key={showPassword ? 'hide' : 'show'}
-                          initial={{ opacity: 0, scale: 0.85 }}
-                          animate={{ opacity: 1, scale: 1 }}
-                          exit={{ opacity: 0, scale: 0.85 }}
-                          transition={{ duration: 0.15 }}
-                          className="flex items-center justify-center"
-                        >
-                          {showPassword ? (
-                            <EyeOff className="h-4 w-4" />
-                          ) : (
-                            <Eye className="h-4 w-4" />
-                          )}
-                        </Motion.span>
-                      </AnimatePresence>
-                    </button>
-                  </div>
-
-                  <AnimatePresence>
-                    {errors.password && (
-                      <Motion.p
-                        id="login-password-error"
-                        role="alert"
-                        initial={{ opacity: 0, y: -4 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, y: -4 }}
-                        transition={{ duration: 0.2 }}
-                        className="mt-1.5 flex items-center gap-1.5 text-xs text-[#EF4444]"
-                      >
-                        <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                        {errors.password}
-                      </Motion.p>
-                    )}
-                  </AnimatePresence>
-                </Motion.div>
-
-                {/* Forgot Password */}
-                <Motion.div variants={formItemVariants} className="flex justify-end">
-                  <button
-                    type="button"
-                    onClick={handleForgotPasswordClick}
-                    className="text-xs font-medium text-[#22D3EE] transition-colors hover:text-[#38BDF8] focus:outline-none focus-visible:underline"
-                  >
-                    Forgot Password?
-                  </button>
-                </Motion.div>
-
-                {/* Submit Button */}
-                <Motion.div variants={formItemVariants}>
-                  <Motion.button
-                    type="submit"
-                    disabled={isSubmitting}
-                    whileHover={isSubmitting ? undefined : { scale: 1.015, y: -1 }}
-                    whileTap={isSubmitting ? undefined : { scale: 0.985 }}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#22D3EE] px-5 py-3.5 text-sm font-semibold text-[#080F1C] shadow-lg shadow-[#22D3EE]/20 transition-colors hover:bg-[#38BDF8] disabled:cursor-not-allowed disabled:opacity-75 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE] focus-visible:ring-offset-2 focus-visible:ring-offset-[#111C2E]"
-                  >
-                    <AnimatePresence mode="wait" initial={false}>
-                      {isSubmitting ? (
-                        <Motion.span
-                          key="loading"
-                          initial={{ opacity: 0 }}
-                          animate={{ opacity: 1 }}
-                          exit={{ opacity: 0 }}
-                          transition={{ duration: 0.15 }}
-                          className="flex items-center gap-2"
-                        >
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                          Validating Access...
-                        </Motion.span>
-                      ) : (
-                        <Motion.span
-                          key="idle"
-                          initial={{ opacity: 0 }}
-                          animate={{ opacity: 1 }}
-                          exit={{ opacity: 0 }}
-                          transition={{ duration: 0.15 }}
-                          className="flex items-center gap-2"
-                        >
-                          Sign In
-                          <ArrowRight className="h-4 w-4" />
-                        </Motion.span>
-                      )}
-                    </AnimatePresence>
-                  </Motion.button>
-                </Motion.div>
-              </form>
-
-              {/* Create an Account & Unified Role Note */}
-              <Motion.div
-                variants={formItemVariants}
-                className="mt-6 border-t border-slate-800/80 pt-5 text-center"
-              >
-                <p className="text-xs text-[#94A3B8]">
-                  New to LabOps AI?{' '}
-                  <Link
-                    to="/register"
-                    className="font-semibold text-[#22D3EE] transition-colors hover:text-[#38BDF8] focus:outline-none focus-visible:underline"
-                  >
-                    Create an Account
-                  </Link>
-                </p>
-                <p className="mt-3 font-mono-tech text-[10px] leading-relaxed text-[#94A3B8]/80">
-                  Unified sign-in for Administrators, Faculty, Lab Assistants, Technicians &amp; Students.
-                </p>
-              </Motion.div>
             </Motion.div>
           </section>
 

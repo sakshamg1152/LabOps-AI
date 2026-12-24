@@ -1,6 +1,11 @@
 import { useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { AnimatePresence, motion as Motion } from 'framer-motion';
+import {
+  registerAdmin,
+  registerStaff,
+  registerStudent,
+} from '../services/auth.service';
 import {
   AlertCircle,
   ArrowLeft,
@@ -178,9 +183,29 @@ function isValidGraduationYear(value) {
   return year >= currentYear - 1 && year <= currentYear + 8;
 }
 
+function getUtf8ByteLength(value) {
+  return new TextEncoder().encode(value).length;
+}
+
+function validatePasswordPolicy(password) {
+  if (!password) {
+    return 'Password is required.';
+  }
+  if (password.length < 8) {
+    return 'Password must be at least 8 characters.';
+  }
+  if (getUtf8ByteLength(password) > 72) {
+    return 'Password must not exceed 72 UTF-8 bytes.';
+  }
+  return '';
+}
+
 function evaluatePasswordStrength(password) {
   if (!password) {
     return { score: 0, label: 'Enter at least 8 characters', color: '#475569', percent: 0 };
+  }
+  if (getUtf8ByteLength(password) > 72) {
+    return { score: 1, label: 'Exceeds 72 UTF-8 byte limit', color: '#EF4444', percent: 25 };
   }
   let score = 0;
   if (password.length >= 8) score += 1;
@@ -590,6 +615,7 @@ function PasswordStrengthMeter({ password }) {
 /* -------------------------------------------------------------------------- */
 
 export default function Register() {
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const initialQueryToken = searchParams.get('token') || searchParams.get('invite') || '';
 
@@ -719,10 +745,9 @@ export default function Register() {
       if (!institutionData.designation.trim()) {
         nextErrors.designation = 'Designation is required.';
       }
-      if (!institutionData.password) {
-        nextErrors.password = 'Password is required.';
-      } else if (institutionData.password.length < 8) {
-        nextErrors.password = 'Password must be at least 8 characters.';
+      const adminPasswordError = validatePasswordPolicy(institutionData.password);
+      if (adminPasswordError) {
+        nextErrors.password = adminPasswordError;
       }
       if (!institutionData.confirmPassword) {
         nextErrors.confirmPassword = 'Please confirm your password.';
@@ -761,10 +786,9 @@ export default function Register() {
     }
 
     if (step === 3 && selectedMethod === 'student') {
-      if (!studentData.password) {
-        nextErrors.password = 'Password is required.';
-      } else if (studentData.password.length < 8) {
-        nextErrors.password = 'Password must be at least 8 characters.';
+      const studentPasswordError = validatePasswordPolicy(studentData.password);
+      if (studentPasswordError) {
+        nextErrors.password = studentPasswordError;
       }
       if (!studentData.confirmPassword) {
         nextErrors.confirmPassword = 'Please confirm your password.';
@@ -791,10 +815,9 @@ export default function Register() {
     }
 
     if (step === 3 && selectedMethod === 'invitation') {
-      if (!invitationData.password) {
-        nextErrors.password = 'Password is required.';
-      } else if (invitationData.password.length < 8) {
-        nextErrors.password = 'Password must be at least 8 characters.';
+      const invitePasswordError = validatePasswordPolicy(invitationData.password);
+      if (invitePasswordError) {
+        nextErrors.password = invitePasswordError;
       }
       if (!invitationData.confirmPassword) {
         nextErrors.confirmPassword = 'Please confirm your password.';
@@ -832,65 +855,36 @@ export default function Register() {
     setCurrentStep((prev) => Math.max(1, prev - 1));
   };
 
-  // Separate payload builders for future REST API integration
-  const buildInstitutionPayload = () => ({
-    registrationType: 'institution',
-    institution: {
-      collegeName: institutionData.collegeName.trim(),
-      collegeCode: institutionData.collegeCode.trim().toUpperCase(),
-      website: institutionData.website.trim(),
-      emailDomain: institutionData.emailDomain.trim().toLowerCase(),
-      city: institutionData.city.trim(),
-      state: institutionData.state.trim(),
-    },
-    administrator: {
-      fullName: institutionData.fullName.trim(),
-      email: institutionData.email.trim().toLowerCase(),
-      designation: institutionData.designation.trim(),
-      password: institutionData.password,
-    },
+  // Exact flat request payloads matching backend registration endpoints
+  const buildAdminPayload = () => ({
+    fullName: institutionData.fullName.trim(),
+    email: institutionData.email.trim().toLowerCase(),
+    password: institutionData.password,
+    designation: institutionData.designation.trim(),
+    collegeName: institutionData.collegeName.trim(),
+    collegeCode: institutionData.collegeCode.trim().toUpperCase(),
+    website: institutionData.website.trim(),
+    emailDomain: institutionData.emailDomain.trim().toLowerCase(),
+    city: institutionData.city.trim(),
+    state: institutionData.state.trim(),
   });
 
   const buildStudentPayload = () => ({
-    registrationType: 'student',
     fullName: studentData.fullName.trim(),
     email: studentData.email.trim().toLowerCase(),
-    collegeCode: studentData.collegeCode.trim().toUpperCase(),
-    enrollmentNumber: studentData.enrollmentNumber.trim(),
-    department: studentData.department.trim(),
-    graduationYear: Number(studentData.graduationYear.trim()),
     password: studentData.password,
+    collegeCode: studentData.collegeCode.trim().toUpperCase(),
+    department: studentData.department.trim(),
+    enrollmentNumber: studentData.enrollmentNumber.trim(),
+    graduationYear: Number(studentData.graduationYear.trim()),
   });
 
-  const buildInvitationPayload = () => ({
-    registrationType: 'invitation',
-    invitationToken: invitationData.token.trim(),
+  const buildStaffPayload = () => ({
     fullName: invitationData.fullName.trim(),
     email: invitationData.email.trim().toLowerCase(),
     password: invitationData.password,
+    token: invitationData.token.trim(),
   });
-
-  // Method-specific submission handlers prepared for Axios integration
-  const submitInstitutionRegistration = async () => {
-    const payload = buildInstitutionPayload();
-    // Future REST API call: await axios.post('/api/auth/register/institution', payload);
-    void payload;
-    await new Promise((resolve) => setTimeout(resolve, 700));
-  };
-
-  const submitStudentRegistration = async () => {
-    const payload = buildStudentPayload();
-    // Future REST API call: await axios.post('/api/auth/register/student', payload);
-    void payload;
-    await new Promise((resolve) => setTimeout(resolve, 700));
-  };
-
-  const submitInvitationRegistration = async () => {
-    const payload = buildInvitationPayload();
-    // Future REST API call: await axios.post('/api/auth/register/invitation', payload);
-    void payload;
-    await new Promise((resolve) => setTimeout(resolve, 700));
-  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -909,29 +903,46 @@ export default function Register() {
     setSubmissionNotice(null);
 
     try {
+      let responseBody;
+      let submittedEmail = '';
+
       if (selectedMethod === 'institution') {
-        await submitInstitutionRegistration();
+        const payload = buildAdminPayload();
+        submittedEmail = payload.email;
+        responseBody = await registerAdmin(payload);
       } else if (selectedMethod === 'student') {
-        await submitStudentRegistration();
+        const payload = buildStudentPayload();
+        submittedEmail = payload.email;
+        responseBody = await registerStudent(payload);
       } else {
-        await submitInvitationRegistration();
+        const payload = buildStaffPayload();
+        submittedEmail = payload.email;
+        responseBody = await registerStaff(payload);
       }
 
-      setSubmissionNotice({
-        type: 'pending',
-        title: 'Backend Registration Integration Pending',
-        message:
-          selectedMethod === 'institution'
-            ? 'Institution & administrator fields validated on the frontend. No account was created yet — backend API and institutional verification will handle submission once connected.'
-            : selectedMethod === 'student'
-            ? 'Student details validated on the frontend. No account was created yet — backend API and institutional verification will handle membership once connected.'
-            : 'Invitation registration details validated on the frontend. No account was created yet — your institution and role will be resolved on the backend upon token verification.',
+      const responseData = responseBody?.data || {};
+      const registeredEmail = responseData.email || submittedEmail;
+      const verificationEmailSent =
+        typeof responseData.verificationEmailSent === 'boolean'
+          ? responseData.verificationEmailSent
+          : true;
+
+      navigate('/check-email', {
+        state: {
+          email: registeredEmail,
+          verificationEmailSent,
+        },
       });
-    } catch {
+    } catch (err) {
+      const backendMessage =
+        err?.response?.data?.message ||
+        err?.message ||
+        'Unable to complete registration right now. Please try again.';
+
       setSubmissionNotice({
         type: 'error',
-        title: 'Submission Unavailable',
-        message: 'Unable to prepare registration request right now. Please try again.',
+        title: 'Registration Failed',
+        message: backendMessage,
       });
     } finally {
       setIsSubmitting(false);
@@ -1371,7 +1382,7 @@ export default function Register() {
                                 setInstitutionData,
                                 'password',
                                 e.target.value,
-                                (v) => v.length < 8
+                                (v) => Boolean(validatePasswordPolicy(v))
                               )
                             }
                             placeholder="Minimum 8 characters"
@@ -1575,7 +1586,7 @@ export default function Register() {
                                 setStudentData,
                                 'password',
                                 e.target.value,
-                                (v) => v.length < 8
+                                (v) => Boolean(validatePasswordPolicy(v))
                               )
                             }
                             placeholder="Minimum 8 characters"
@@ -1746,7 +1757,7 @@ export default function Register() {
                                 setInvitationData,
                                 'password',
                                 e.target.value,
-                                (v) => v.length < 8
+                                (v) => Boolean(validatePasswordPolicy(v))
                               )
                             }
                             placeholder="Minimum 8 characters"
@@ -1846,7 +1857,7 @@ export default function Register() {
                             className="flex items-center gap-2"
                           >
                             <Loader2 className="h-4 w-4 animate-spin" />
-                            Preparing Submission...
+                            Creating Account...
                           </Motion.span>
                         ) : (
                           <Motion.span

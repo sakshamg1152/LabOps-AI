@@ -95,6 +95,12 @@ laboratorySchema.index({
     isActive: 1
 });
 
+laboratorySchema.index({
+    collegeId: 1,
+    assignedLabAssistants: 1,
+    isActive: 1
+});
+
 const Laboratory = mongoose.model(
     "Laboratory",
     laboratorySchema

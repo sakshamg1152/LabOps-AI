@@ -2,9 +2,12 @@ import Membership from "../models/membership.model.js";
 import Laboratory from "../models/laboratory.model.js";
 import Equipment from "../models/equipment.model.js";
 import Invitation from "../models/invitation.model.js";
-
 import ApiResponse from "../utils/ApiResponse.js";
 import asyncHandler from "../utils/asyncHandler.js";
+import { DateTime } from "luxon";
+import FaultReport from "../models/faultReport.model.js";
+import Booking from "../models/booking.model.js";
+import Inspection from "../models/inspection.model.js";
 
 const getCount = (data, key) => {
 
@@ -213,4 +216,309 @@ export const getAdminDashboard = asyncHandler(async (req, res) => {
         )
     );
 });
+
+
+export const getLabAssistantDashboard = asyncHandler(
+    async (req, res) => {
+
+        const collegeId = req.college._id;
+        const membershipId = req.membership._id;
+
+        const timezone = req.college.settings.timezone;
+
+        const now = DateTime.now().setZone(timezone);
+
+        const todayStart = now.startOf("day").toJSDate();
+
+        const todayEnd = now
+            .startOf("day")
+            .plus({ days: 1 })
+            .toJSDate();
+
+        const currentTime = now.toJSDate();
+
+
+        // 1. Fetch assigned laboratories
+
+        const laboratories = await Laboratory.find({
+            collegeId,
+            assignedLabAssistants: membershipId,
+            isActive: true
+        }).select("name code location capacity");
+
+
+        const laboratoryIds = laboratories.map(
+            lab => lab._id
+        );
+
+
+        const baseFilter = {
+            collegeId,
+            laboratoryId: { $in: laboratoryIds }
+        };
+
+
+        // 2. Fetch dashboard statistics
+
+        const [
+            equipmentStats,
+            faultStats,
+            bookingStats,
+            pendingBookings,
+            todaysBookings,
+            inspectionStats,
+            todaysInspections,
+            inspectedLaboratories
+        ] = await Promise.all([
+
+            Equipment.aggregate([
+                { $match: baseFilter },
+                {
+                    $group: {
+                        _id: "$status",
+                        count: { $sum: 1 }
+                    }
+                }
+            ]),
+
+            FaultReport.aggregate([
+                { $match: baseFilter },
+                {
+                    $group: {
+                        _id: "$status",
+                        count: { $sum: 1 }
+                    }
+                }
+            ]),
+
+            Booking.aggregate([
+                { $match: baseFilter },
+                {
+                    $group: {
+                        _id: "$status",
+                        count: { $sum: 1 }
+                    }
+                }
+            ]),
+
+            Booking.countDocuments({
+                ...baseFilter,
+                status: "pending",
+                startTime: { $gt: currentTime }
+            }),
+
+            Booking.countDocuments({
+                ...baseFilter,
+                status: "approved",
+                startTime: { $lt: todayEnd },
+                endTime: { $gt: todayStart }
+            }),
+
+            Inspection.aggregate([
+                { $match: baseFilter },
+                {
+                    $group: {
+                        _id: "$overallStatus",
+                        count: { $sum: 1 }
+                    }
+                }
+            ]),
+
+            Inspection.countDocuments({
+                ...baseFilter,
+                inspectedAt: {
+                    $gte: todayStart,
+                    $lt: todayEnd
+                }
+            }),
+
+            Inspection.distinct("laboratoryId", {
+                ...baseFilter,
+                inspectedAt: {
+                    $gte: todayStart,
+                    $lt: todayEnd
+                }
+            })
+
+        ]);
+
+
+        // 3. Calculate totals
+
+        const totalEquipment = equipmentStats.reduce(
+            (sum, item) => sum + item.count,
+            0
+        );
+
+        const totalFaults = faultStats.reduce(
+            (sum, item) => sum + item.count,
+            0
+        );
+
+        const totalBookings = bookingStats.reduce(
+            (sum, item) => sum + item.count,
+            0
+        );
+
+        const totalInspections = inspectionStats.reduce(
+            (sum, item) => sum + item.count,
+            0
+        );
+
+        const operationalEquipment = getCount(
+            equipmentStats,
+            "operational"
+        );
+
+        const operationalPercentage =
+            totalEquipment === 0
+                ? 0
+                : Number(
+                    (
+                        operationalEquipment /
+                        totalEquipment * 100
+                    ).toFixed(2)
+                );
+
+
+        // 4. Find laboratories not inspected today
+
+        const inspectedLabIds = new Set(
+            inspectedLaboratories.map(
+                id => id.toString()
+            )
+        );
+
+        const uninspectedLaboratories = laboratories.filter(
+            lab => !inspectedLabIds.has(lab._id.toString())
+        );
+
+
+        // 5. Prepare dashboard response
+
+        const dashboard = {
+
+            laboratories: {
+                total: laboratories.length,
+
+                totalCapacity: laboratories.reduce(
+                    (sum, lab) => sum + lab.capacity,
+                    0
+                ),
+
+                inspectedToday: inspectedLabIds.size,
+
+                notInspectedToday:
+                    uninspectedLaboratories.length,
+
+                items: laboratories,
+
+                uninspectedLaboratories
+            },
+
+            equipment: {
+                total: totalEquipment,
+
+                operational: operationalEquipment,
+
+                faulty: getCount(
+                    equipmentStats, "faulty"
+                ),
+
+                underMaintenance: getCount(
+                    equipmentStats, "under_maintenance"
+                ),
+
+                retired: getCount(
+                    equipmentStats, "retired"
+                ),
+
+                operationalPercentage
+            },
+
+            faults: {
+                total: totalFaults,
+
+                pending: getCount(
+                    faultStats, "pending"
+                ),
+
+                verified: getCount(
+                    faultStats, "verified"
+                ),
+
+                inProgress: getCount(
+                    faultStats, "in_progress"
+                ),
+
+                resolved: getCount(
+                    faultStats, "resolved"
+                ),
+
+                rejected: getCount(
+                    faultStats, "rejected"
+                )
+            },
+
+            bookings: {
+                total: totalBookings,
+
+                pending: pendingBookings,
+
+                totalPending: getCount(
+                    bookingStats, "pending"
+                ),
+
+                approved: getCount(
+                    bookingStats, "approved"
+                ),
+
+                rejected: getCount(
+                    bookingStats, "rejected"
+                ),
+
+                cancelled: getCount(
+                    bookingStats, "cancelled"
+                ),
+
+                completed: getCount(
+                    bookingStats, "completed"
+                ),
+
+                today: todaysBookings
+            },
+
+            inspections: {
+                total: totalInspections,
+
+                satisfactory: getCount(
+                    inspectionStats, "satisfactory"
+                ),
+
+                needsAttention: getCount(
+                    inspectionStats, "needs_attention"
+                ),
+
+                unsatisfactory: getCount(
+                    inspectionStats, "unsatisfactory"
+                ),
+
+                today: todaysInspections
+            },
+
+            timezone,
+
+            generatedAt: new Date()
+        };
+
+
+        return res.status(200).json(
+            new ApiResponse(
+                200,
+                dashboard,
+                "Lab assistant dashboard fetched successfully"
+            )
+        );
+    }
+);
 

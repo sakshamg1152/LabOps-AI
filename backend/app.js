@@ -13,6 +13,10 @@ import laboratoryRoutes from "./routes/laboratory.routes.js";
 import equipmentRoutes from "./routes/equipment.routes.js";
 import dashboardRoutes from "./routes/dashboard.routes.js";
 import collegeRoutes from "./routes/college.routes.js";
+import labAssistantRoutes from "./routes/labAssistant.routes.js";
+import faultReportRoutes from "./routes/faultReport.routes.js";
+import bookingRoutes from "./routes/booking.routes.js";
+import inspectionRoutes from "./routes/inspection.routes.js";
 
 import {
     notFound,
@@ -56,6 +60,11 @@ app.use("/api/laboratories", laboratoryRoutes);
 app.use("/api/equipment", equipmentRoutes);
 app.use("/api/dashboard", dashboardRoutes);
 app.use("/api/colleges", collegeRoutes);
+app.use("/api/lab-assistant", labAssistantRoutes);
+app.use("/api/fault-reports", faultReportRoutes);
+app.use("/api/bookings", bookingRoutes);
+app.use("/api/inspections", inspectionRoutes);
+
 
 // Temporary development routes
 if (process.env.NODE_ENV === "development") {

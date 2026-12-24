@@ -11,6 +11,9 @@ import Invitation from "../models/invitation.model.js";
 import EmailVerification from "../models/emailVerification.model.js";
 import Laboratory from "../models/laboratory.model.js";
 import Equipment from "../models/equipment.model.js";
+import FaultReport from "../models/faultReport.model.js";
+import Booking from "../models/booking.model.js";
+import Inspection from "../models/inspection.model.js";
 
 const initializeIndexes = async () => {
     try {
@@ -23,7 +26,10 @@ const initializeIndexes = async () => {
             Invitation,
             EmailVerification,
             Laboratory,
-            Equipment
+            Equipment,
+            FaultReport,
+            Booking,
+            Inspection
         ];
 
         for (const model of models) {
