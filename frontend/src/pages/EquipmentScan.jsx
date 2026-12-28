@@ -230,7 +230,9 @@ export default function EquipmentScan() {
 
   const isTokenValid = QR_TOKEN_REGEX.test(qrToken);
   const dashboardPath = getDashboardPathByRole(membership?.role) || '/login';
-  const isStudent = membership?.role === 'student';
+  const canReportByRole =
+    membership?.role === 'student' || membership?.role === 'faculty';
+  const myFaultsDashboardPath = `${dashboardPath}?section=myFaults`;
 
   const [equipment, setEquipment] = useState(null);
   const [isLoading, setIsLoading] = useState(isTokenValid);
@@ -346,11 +348,15 @@ export default function EquipmentScan() {
   const isEquipmentRetired = equipment?.status === 'retired';
   const isEquipmentAllocated = Boolean(labInfo && equipment?.laboratoryId);
   const isAssignedLabActive = Boolean(labInfo && labInfo.isActive === true);
-  const canStudentReportFault = Boolean(
-    equipment && isStudent && !isEquipmentRetired && isEquipmentAllocated && isAssignedLabActive
+  const canUserReportFault = Boolean(
+    equipment &&
+      canReportByRole &&
+      !isEquipmentRetired &&
+      isEquipmentAllocated &&
+      isAssignedLabActive
   );
 
-  const studentUnavailableReason = !equipment || !isStudent
+  const reportUnavailableReason = !equipment || !canReportByRole
     ? ''
     : isEquipmentRetired
     ? 'Fault reporting is unavailable because this equipment has been retired from active service.'
@@ -361,7 +367,7 @@ export default function EquipmentScan() {
     : '';
 
   const openFaultModal = () => {
-    if (!canStudentReportFault) return;
+    if (!canUserReportFault) return;
     setFaultForm(INITIAL_FAULT_FORM);
     setFaultFormErrors({});
     setFaultSubmitError('');
@@ -441,7 +447,7 @@ export default function EquipmentScan() {
 
   const handleViewMyFaultReports = () => {
     setFaultModalOpen(false);
-    navigate('/dashboard/student?section=myFaults', {
+    navigate(myFaultsDashboardPath, {
       state: { section: 'myFaults', refreshFaults: true },
     });
   };
@@ -762,19 +768,19 @@ export default function EquipmentScan() {
                 </div>
               </div>
 
-              {/* Student Fault Reporting Action Card */}
-              {isStudent && (
+              {/* Student & Faculty Fault Reporting Action Card */}
+              {canReportByRole && (
                 <Motion.div
                   initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ duration: prefersReducedMotion ? 0 : 0.25, delay: 0.05 }}
                   className={`rounded-2xl border p-5 shadow-xl ${
-                    canStudentReportFault
+                    canUserReportFault
                       ? 'border-[#22D3EE]/35 bg-[#111C2E]/95'
                       : 'border-slate-800 bg-[#111C2E]/85'
                   }`}
                 >
-                  {canStudentReportFault ? (
+                  {canUserReportFault ? (
                     <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                       <div className="space-y-1.5">
                         <div className="flex items-center gap-2">
@@ -799,7 +805,7 @@ export default function EquipmentScan() {
 
                       <div className="flex shrink-0 flex-wrap items-center gap-2.5">
                         <Link
-                          to="/dashboard/student?section=myFaults"
+                          to={myFaultsDashboardPath}
                           state={{ section: 'myFaults' }}
                           className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-[#080F1C]/80 px-3.5 py-2.5 text-xs font-medium text-[#F1F5F9] hover:border-[#22D3EE]/50 hover:text-[#22D3EE]"
                         >
@@ -828,7 +834,7 @@ export default function EquipmentScan() {
                           Fault Reporting Unavailable
                         </h2>
                         <p className="text-xs leading-relaxed text-[#94A3B8]">
-                          {studentUnavailableReason}
+                          {reportUnavailableReason}
                         </p>
                       </div>
                     </div>

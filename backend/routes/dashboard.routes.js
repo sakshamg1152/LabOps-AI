@@ -13,7 +13,8 @@ import {
 import {
     getAdminDashboard,
     getLabAssistantDashboard,
-    getStudentDashboard
+    getStudentDashboard,
+    getFacultyDashboard
 } from "../controllers/dashboard.controller.js";
 
 const router = express.Router();
@@ -36,6 +37,12 @@ router.get(
     "/student",
     authorizeRoles("student"),
     getStudentDashboard
+);
+
+router.get(
+    "/faculty",
+    authorizeRoles("faculty"),
+    getFacultyDashboard
 );
 
 export default router;

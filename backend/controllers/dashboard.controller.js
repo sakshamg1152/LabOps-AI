@@ -721,3 +721,253 @@ export const getStudentDashboard = asyncHandler(
         );
     }
 );
+
+
+export const getFacultyDashboard = asyncHandler(
+    async (req, res) => {
+
+        const collegeId = req.college._id;
+        const membershipId = req.membership._id;
+
+        const now = new Date();
+
+        const bookingFilter = {
+            collegeId,
+            bookedBy: membershipId
+        };
+
+        const faultFilter = {
+            collegeId,
+            reportedBy: membershipId
+        };
+
+        const upcomingFilter = {
+            ...bookingFilter,
+            status: "approved",
+            startTime: { $gt: now }
+        };
+
+
+        // 1. Fetch dashboard information
+
+        const [
+            activeLaboratories,
+            bookingStats,
+            bookingTypeStats,
+            upcomingTypeStats,
+            pendingBookingCount,
+            faultStats,
+            upcomingBookings,
+            upcomingFullLabBookings,
+            recentFaultReports
+        ] = await Promise.all([
+
+            Laboratory.countDocuments({
+                collegeId,
+                isActive: true
+            }),
+
+            Booking.aggregate([
+                { $match: bookingFilter },
+                {
+                    $group: {
+                        _id: "$status",
+                        count: { $sum: 1 }
+                    }
+                }
+            ]),
+
+            Booking.aggregate([
+                { $match: bookingFilter },
+                {
+                    $group: {
+                        _id: "$bookingType",
+                        count: { $sum: 1 }
+                    }
+                }
+            ]),
+
+            Booking.aggregate([
+                { $match: upcomingFilter },
+                {
+                    $group: {
+                        _id: "$bookingType",
+                        count: { $sum: 1 }
+                    }
+                }
+            ]),
+
+            Booking.countDocuments({
+                ...bookingFilter,
+                status: "pending",
+                startTime: { $gt: now }
+            }),
+
+            FaultReport.aggregate([
+                { $match: faultFilter },
+                {
+                    $group: {
+                        _id: "$status",
+                        count: { $sum: 1 }
+                    }
+                }
+            ]),
+
+            Booking.find(upcomingFilter)
+                .populate({
+                    path: "laboratoryId",
+                    match: { collegeId },
+                    select: "name code location capacity isActive"
+                })
+                .sort({ startTime: 1 })
+                .limit(5),
+
+            Booking.find({
+                ...upcomingFilter,
+                bookingType: "full_lab"
+            })
+                .populate({
+                    path: "laboratoryId",
+                    match: { collegeId },
+                    select: "name code location capacity isActive"
+                })
+                .sort({ startTime: 1 })
+                .limit(5),
+
+            FaultReport.find(faultFilter)
+                .populate({
+                    path: "equipmentId",
+                    match: { collegeId },
+                    select: "name assetCode category status"
+                })
+                .populate({
+                    path: "laboratoryId",
+                    match: { collegeId },
+                    select: "name code location"
+                })
+                .sort({ createdAt: -1 })
+                .limit(5)
+
+        ]);
+
+
+        // 2. Calculate totals
+
+        const totalBookings = bookingStats.reduce(
+            (sum, item) => sum + item.count,
+            0
+        );
+
+        const totalFaultReports = faultStats.reduce(
+            (sum, item) => sum + item.count,
+            0
+        );
+
+        const upcomingIndividual = getCount(
+            upcomingTypeStats, "individual"
+        );
+
+        const upcomingFullLab = getCount(
+            upcomingTypeStats, "full_lab"
+        );
+
+
+        // 3. Prepare dashboard response
+
+        const dashboard = {
+
+            laboratories: {
+                active: activeLaboratories
+            },
+
+            bookings: {
+                total: totalBookings,
+
+                pending: getCount(
+                    bookingStats, "pending"
+                ),
+
+                approved: getCount(
+                    bookingStats, "approved"
+                ),
+
+                rejected: getCount(
+                    bookingStats, "rejected"
+                ),
+
+                cancelled: getCount(
+                    bookingStats, "cancelled"
+                ),
+
+                completed: getCount(
+                    bookingStats, "completed"
+                ),
+
+                individual: getCount(
+                    bookingTypeStats, "individual"
+                ),
+
+                fullLab: getCount(
+                    bookingTypeStats, "full_lab"
+                ),
+
+                upcoming:
+                    upcomingIndividual + upcomingFullLab,
+
+                upcomingIndividual,
+
+                upcomingFullLab,
+
+                pendingUpcoming: pendingBookingCount
+            },
+
+            faults: {
+                total: totalFaultReports,
+
+                pending: getCount(
+                    faultStats, "pending"
+                ),
+
+                verified: getCount(
+                    faultStats, "verified"
+                ),
+
+                inProgress: getCount(
+                    faultStats, "in_progress"
+                ),
+
+                resolved: getCount(
+                    faultStats, "resolved"
+                ),
+
+                rejected: getCount(
+                    faultStats, "rejected"
+                )
+            },
+
+            upcomingBookings,
+
+            upcomingFullLabBookings,
+
+            recentFaultReports,
+
+            bookingPolicies: {
+                bookingApprovalRequired:
+                    req.college.settings.bookingApprovalRequired
+            },
+
+            timezone: req.college.settings.timezone,
+
+            generatedAt: new Date()
+        };
+
+
+        return res.status(200).json(
+            new ApiResponse(
+                200,
+                dashboard,
+                "Faculty dashboard fetched successfully"
+            )
+        );
+    }
+);
