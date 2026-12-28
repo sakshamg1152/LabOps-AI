@@ -24,3 +24,7 @@ export function getAdminDashboard() {
 export function getLabAssistantDashboard() {
   return handleRequest(() => api.get('/dashboard/lab-assistant'));
 }
+
+export function getStudentDashboard() {
+  return handleRequest(() => api.get('/dashboard/student'));
+}

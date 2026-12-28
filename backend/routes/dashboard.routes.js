@@ -9,9 +9,11 @@ import { verifyJWT } from "../middleware/auth.middleware.js";
 import {
     authorizeRoles
 } from "../middleware/role.middleware.js";
+
 import {
     getAdminDashboard,
-    getLabAssistantDashboard
+    getLabAssistantDashboard,
+    getStudentDashboard
 } from "../controllers/dashboard.controller.js";
 
 const router = express.Router();
@@ -28,6 +30,12 @@ router.get(
     "/lab-assistant",
     authorizeRoles("lab_assistant"),
     getLabAssistantDashboard
+);
+
+router.get(
+    "/student",
+    authorizeRoles("student"),
+    getStudentDashboard
 );
 
 export default router;
