@@ -15,6 +15,7 @@ import FaultReport from "../models/faultReport.model.js";
 import Booking from "../models/booking.model.js";
 import Inspection from "../models/inspection.model.js";
 
+
 const initializeIndexes = async () => {
     try {
         await connectDB();
@@ -29,7 +30,8 @@ const initializeIndexes = async () => {
             Equipment,
             FaultReport,
             Booking,
-            Inspection
+            Inspection,
+            MaintenanceTask
         ];
 
         for (const model of models) {

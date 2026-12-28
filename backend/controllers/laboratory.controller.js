@@ -10,6 +10,11 @@ import {
     validateRequiredFields,
     validateString
 } from "../utils/authValidation.js";
+import withTransaction from "../utils/withTransaction.js";
+
+import {
+    ensureLaboratoryHasNoActiveMaintenance
+} from "../utils/maintenanceGuards.js";
 
 export const createLaboratory = asyncHandler(async (req, res) => {
 
@@ -267,37 +272,65 @@ export const deactivateLaboratory = asyncHandler(async (req, res) => {
         throw new ApiError(400, "Invalid laboratory ID");
     }
 
-    const laboratory = await Laboratory.findOne({
-        _id: laboratoryId,
-        collegeId: req.college._id
-    });
+    const updatedLaboratory = await withTransaction(
+        async (session) => {
 
-    if (!laboratory) {
-        throw new ApiError(404, "Laboratory not found");
-    }
+            const laboratory = await Laboratory.findOne({
+                _id: laboratoryId,
+                collegeId: req.college._id
+            }).session(session);
 
-    if (!laboratory.isActive) {
-        throw new ApiError(409, "Laboratory is already inactive");
-    }
+            if (!laboratory) {
+                throw new ApiError(
+                    404,
+                    "Laboratory not found"
+                );
+            }
 
-    const updatedLaboratory = await Laboratory.findOneAndUpdate(
-        {
-            _id: laboratoryId,
-            collegeId: req.college._id,
-            isActive: true
-        },
-        {
-            $set: { isActive: false }
-        },
-        {
-            new: true,
-            runValidators: true
+            if (!laboratory.isActive) {
+                throw new ApiError(
+                    409,
+                    "Laboratory is already inactive"
+                );
+            }
+
+            // Check active maintenance tasks
+
+            await ensureLaboratoryHasNoActiveMaintenance(
+                req.college._id,
+                laboratory._id,
+                session
+            );
+
+            const updatedLaboratory =
+                await Laboratory.findOneAndUpdate(
+                    {
+                        _id: laboratoryId,
+                        collegeId: req.college._id,
+                        isActive: true
+                    },
+                    {
+                        $set: {
+                            isActive: false
+                        }
+                    },
+                    {
+                        new: true,
+                        runValidators: true,
+                        session
+                    }
+                );
+
+            if (!updatedLaboratory) {
+                throw new ApiError(
+                    409,
+                    "Laboratory status has changed"
+                );
+            }
+
+            return updatedLaboratory;
         }
     );
-
-    if (!updatedLaboratory) {
-        throw new ApiError(409, "Laboratory status has changed");
-    }
 
     return res.status(200).json(
         new ApiResponse(

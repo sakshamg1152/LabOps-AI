@@ -16,6 +16,12 @@ import {
 } from "../utils/authValidation.js";
 
 import {
+    ensureNoActiveMaintenance
+} from "../utils/maintenanceGuards.js";
+
+import withTransaction from "../utils/withTransaction.js";
+
+import {
     equipmentCategories,
     equipmentConditions,
     equipmentStatuses,
@@ -419,66 +425,78 @@ export const allocateEquipment = asyncHandler(async (req, res) => {
         throw new ApiError(400, "Invalid laboratory ID");
     }
 
-    const equipment = await Equipment.findOne({
-        _id: equipmentId,
-        collegeId: req.college._id
-    });
+    const updatedEquipment = await withTransaction(async (session) => {
 
-    if (!equipment) {
-        throw new ApiError(404, "Equipment not found");
-    }
-
-    if (equipment.status !== "operational") {
-        throw new ApiError(
-            409,
-            "Only operational equipment can be allocated"
-        );
-    }
-
-    const laboratory = await Laboratory.findOne({
-        _id: laboratoryId,
-        collegeId: req.college._id
-    });
-
-    if (!laboratory) {
-        throw new ApiError(404, "Laboratory not found");
-    }
-
-    if (!laboratory.isActive) {
-        throw new ApiError(409, "Laboratory is inactive");
-    }
-
-    if (equipment.laboratoryId?.equals(laboratoryId)) {
-        throw new ApiError(
-            409,
-            "Equipment is already allocated to this laboratory"
-        );
-    }
-
-    const updatedEquipment = await Equipment.findOneAndUpdate(
-        {
+        const equipment = await Equipment.findOne({
             _id: equipmentId,
-            collegeId: req.college._id,
-            status: "operational",
-            laboratoryId: equipment.laboratoryId
-        },
-        {
-            $set: {
-                laboratoryId
-            }
-        },
-        {
-            new: true,
-            runValidators: true
-        }
-    );
+            collegeId: req.college._id
+        }).session(session);
 
-    if (!updatedEquipment) {
-        throw new ApiError(
-            409,
-            "Equipment status or allocation has changed"
+        if (!equipment) {
+            throw new ApiError(404, "Equipment not found");
+        }
+
+        await ensureNoActiveMaintenance(
+            req.college._id,
+            equipment._id,
+            session
         );
-    }
+
+        if (equipment.status !== "operational") {
+            throw new ApiError(
+                409,
+                "Only operational equipment can be allocated"
+            );
+        }
+
+        const laboratory = await Laboratory.findOne({
+            _id: laboratoryId,
+            collegeId: req.college._id
+        }).session(session);
+
+        if (!laboratory) {
+            throw new ApiError(404, "Laboratory not found");
+        }
+
+        if (!laboratory.isActive) {
+            throw new ApiError(409, "Laboratory is inactive");
+        }
+
+        if (equipment.laboratoryId?.equals(laboratoryId)) {
+            throw new ApiError(
+                409,
+                "Equipment is already allocated to this laboratory"
+            );
+        }
+
+        const updatedEquipment = await Equipment.findOneAndUpdate(
+            {
+                _id: equipmentId,
+                collegeId: req.college._id,
+                status: "operational",
+                laboratoryId: equipment.laboratoryId
+            },
+            {
+                $set: {
+                    laboratoryId
+                }
+            },
+            {
+                new: true,
+                runValidators: true,
+                session
+            }
+        );
+
+        if (!updatedEquipment) {
+            throw new ApiError(
+                409,
+                "Equipment status or allocation has changed"
+            );
+        }
+
+        return updatedEquipment;
+    });
 
     return res.status(200).json(
         new ApiResponse(
@@ -497,50 +515,62 @@ export const unallocateEquipment = asyncHandler(async (req, res) => {
         throw new ApiError(400, "Invalid equipment ID");
     }
 
-    const equipment = await Equipment.findOne({
-        _id: equipmentId,
-        collegeId: req.college._id
-    });
+    const updatedEquipment = await withTransaction(async (session) => {
 
-    if (!equipment) {
-        throw new ApiError(404, "Equipment not found");
-    }
-
-    if (!equipment.laboratoryId) {
-        throw new ApiError(409, "Equipment is already unallocated");
-    }
-
-    if (equipment.status === "under_maintenance") {
-        throw new ApiError(
-            409,
-            "Equipment cannot be unallocated during maintenance"
-        );
-    }
-
-    const updatedEquipment = await Equipment.findOneAndUpdate(
-        {
+        const equipment = await Equipment.findOne({
             _id: equipmentId,
-            collegeId: req.college._id,
-            laboratoryId: equipment.laboratoryId,
-            status: { $ne: "under_maintenance" }
-        },
-        {
-            $set: {
-                laboratoryId: null
-            }
-        },
-        {
-            new: true,
-            runValidators: true
-        }
-    );
+            collegeId: req.college._id
+        }).session(session);
 
-    if (!updatedEquipment) {
-        throw new ApiError(
-            409,
-            "Equipment status or allocation has changed"
+        if (!equipment) {
+            throw new ApiError(404, "Equipment not found");
+        }
+
+        await ensureNoActiveMaintenance(
+            req.college._id,
+            equipment._id,
+            session
         );
-    }
+
+        if (!equipment.laboratoryId) {
+            throw new ApiError(409, "Equipment is already unallocated");
+        }
+
+        if (equipment.status === "under_maintenance") {
+            throw new ApiError(
+                409,
+                "Equipment cannot be unallocated during maintenance"
+            );
+        }
+
+        const updatedEquipment = await Equipment.findOneAndUpdate(
+            {
+                _id: equipmentId,
+                collegeId: req.college._id,
+                laboratoryId: equipment.laboratoryId,
+                status: { $ne: "under_maintenance" }
+            },
+            {
+                $set: {
+                    laboratoryId: null
+                }
+            },
+            {
+                new: true,
+                runValidators: true,
+                session
+            }
+        );
+
+        if (!updatedEquipment) {
+            throw new ApiError(
+                409,
+                "Equipment status or allocation has changed"
+            );
+        }
+
+        return updatedEquipment;
+    });
 
     return res.status(200).json(
         new ApiResponse(
@@ -571,53 +601,65 @@ export const updateEquipmentStatus = asyncHandler(async (req, res) => {
         );
     }
 
-    const equipment = await Equipment.findOne({
-        _id: equipmentId,
-        collegeId: req.college._id
-    });
+    const updatedEquipment = await withTransaction(async (session) => {
 
-    if (!equipment) {
-        throw new ApiError(404, "Equipment not found");
-    }
-
-    if (equipment.status === status) {
-        throw new ApiError(
-            409,
-            "Equipment already has this status"
-        );
-    }
-
-    const allowedStatuses =
-        allowedStatusTransitions[equipment.status];
-
-    if (!allowedStatuses.includes(status)) {
-        throw new ApiError(
-            409,
-            `Cannot change status from ${equipment.status} to ${status}`
-        );
-    }
-
-    const updatedEquipment = await Equipment.findOneAndUpdate(
-        {
+        const equipment = await Equipment.findOne({
             _id: equipmentId,
-            collegeId: req.college._id,
-            status: equipment.status
-        },
-        {
-            $set: { status }
-        },
-        {
-            new: true,
-            runValidators: true
-        }
-    );
+            collegeId: req.college._id
+        }).session(session);
 
-    if (!updatedEquipment) {
-        throw new ApiError(
-            409,
-            "Equipment status has changed. Please refresh"
+        if (!equipment) {
+            throw new ApiError(404, "Equipment not found");
+        }
+
+        await ensureNoActiveMaintenance(
+            req.college._id,
+            equipment._id,
+            session
         );
-    }
+
+        if (equipment.status === status) {
+            throw new ApiError(
+                409,
+                "Equipment already has this status"
+            );
+        }
+
+        const allowedStatuses =
+            allowedStatusTransitions[equipment.status] || [];
+
+        if (!allowedStatuses.includes(status)) {
+            throw new ApiError(
+                409,
+                `Cannot change status from ${equipment.status} to ${status}`
+            );
+        }
+
+        const updatedEquipment = await Equipment.findOneAndUpdate(
+            {
+                _id: equipmentId,
+                collegeId: req.college._id,
+                status: equipment.status
+            },
+            {
+                $set: { status }
+            },
+            {
+                new: true,
+                runValidators: true,
+                session
+            }
+        );
+
+        if (!updatedEquipment) {
+            throw new ApiError(
+                409,
+                "Equipment status has changed. Please refresh"
+            );
+        }
+
+        return updatedEquipment;
+    });
 
     return res.status(200).json(
         new ApiResponse(
@@ -643,45 +685,57 @@ export const retireEquipment = asyncHandler(async (req, res) => {
         500
     );
 
-    const equipment = await Equipment.findOne({
-        _id: equipmentId,
-        collegeId: req.college._id
-    });
+    const retiredEquipment = await withTransaction(async (session) => {
 
-    if (!equipment) {
-        throw new ApiError(404, "Equipment not found");
-    }
-
-    if (equipment.status === "retired") {
-        throw new ApiError(409, "Equipment is already retired");
-    }
-
-    const retiredEquipment = await Equipment.findOneAndUpdate(
-        {
+        const equipment = await Equipment.findOne({
             _id: equipmentId,
-            collegeId: req.college._id,
-            status: equipment.status
-        },
-        {
-            $set: {
-                status: "retired",
-                retiredAt: new Date(),
-                retiredBy: req.user._id,
-                retirementReason
-            }
-        },
-        {
-            new: true,
-            runValidators: true
-        }
-    );
+            collegeId: req.college._id
+        }).session(session);
 
-    if (!retiredEquipment) {
-        throw new ApiError(
-            409,
-            "Equipment status has changed. Please refresh"
+        if (!equipment) {
+            throw new ApiError(404, "Equipment not found");
+        }
+
+        await ensureNoActiveMaintenance(
+            req.college._id,
+            equipment._id,
+            session
         );
-    }
+
+        if (equipment.status === "retired") {
+            throw new ApiError(409, "Equipment is already retired");
+        }
+
+        const retiredEquipment = await Equipment.findOneAndUpdate(
+            {
+                _id: equipmentId,
+                collegeId: req.college._id,
+                status: equipment.status
+            },
+            {
+                $set: {
+                    status: "retired",
+                    retiredAt: new Date(),
+                    retiredBy: req.user._id,
+                    retirementReason
+                }
+            },
+            {
+                new: true,
+                runValidators: true,
+                session
+            }
+        );
+
+        if (!retiredEquipment) {
+            throw new ApiError(
+                409,
+                "Equipment status has changed. Please refresh"
+            );
+        }
+
+        return retiredEquipment;
+    });
 
     return res.status(200).json(
         new ApiResponse(
@@ -691,7 +745,6 @@ export const retireEquipment = asyncHandler(async (req, res) => {
         )
     );
 });
-
 
 export const generateEquipmentQR = asyncHandler(async (req, res) => {
 

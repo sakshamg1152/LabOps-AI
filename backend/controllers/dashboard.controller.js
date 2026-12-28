@@ -8,6 +8,11 @@ import { DateTime } from "luxon";
 import FaultReport from "../models/faultReport.model.js";
 import Booking from "../models/booking.model.js";
 import Inspection from "../models/inspection.model.js";
+import MaintenanceTask from "../models/maintenanceTask.model.js";
+
+import {
+    activeMaintenanceStatuses
+} from "../utils/maintenanceValidation.js";
 
 const getCount = (data, key) => {
 
@@ -971,3 +976,261 @@ export const getFacultyDashboard = asyncHandler(
         );
     }
 );
+
+
+export const getTechnicianDashboard = asyncHandler(
+    async (req, res) => {
+
+        const collegeId = req.college._id;
+
+        const membershipId = req.membership._id;
+
+        const now = new Date();
+
+
+        // 1. Define base filters
+
+        const taskFilter = {
+            collegeId,
+            assignedTechnician: membershipId
+        };
+
+        const activeFilter = {
+            ...taskFilter,
+            status: {
+                $in: activeMaintenanceStatuses
+            }
+        };
+
+        const actionableFilter = {
+            ...taskFilter,
+            status: {
+                $in: [
+                    "assigned",
+                    "in_progress",
+                    "blocked"
+                ]
+            }
+        };
+
+
+        // 2. Fetch dashboard data concurrently
+
+        const [
+            statusStats,
+            priorityStats,
+            typeStats,
+            overdueCount,
+            upcomingTasks,
+            overdueTasks,
+            recentCompletedTasks
+        ] = await Promise.all([
+
+            // Group tasks by status
+
+            MaintenanceTask.aggregate([
+                { $match: taskFilter },
+                {
+                    $group: {
+                        _id: "$status",
+                        count: { $sum: 1 }
+                    }
+                }
+            ]),
+
+
+            // Group active tasks by priority
+
+            MaintenanceTask.aggregate([
+                { $match: activeFilter },
+                {
+                    $group: {
+                        _id: "$priority",
+                        count: { $sum: 1 }
+                    }
+                }
+            ]),
+
+
+            // Group tasks by maintenance type
+
+            MaintenanceTask.aggregate([
+                { $match: taskFilter },
+                {
+                    $group: {
+                        _id: "$maintenanceType",
+                        count: { $sum: 1 }
+                    }
+                }
+            ]),
+
+
+            // Count overdue active tasks
+
+            MaintenanceTask.countDocuments({
+                ...activeFilter,
+                dueDate: {
+                    $ne: null,
+                    $lt: now
+                }
+            }),
+
+
+            // Upcoming maintenance deadlines
+
+            MaintenanceTask.find({
+                ...actionableFilter,
+                dueDate: {
+                    $gte: now
+                }
+            })
+                .populate({
+                    path: "equipmentId",
+                    match: { collegeId },
+                    select: "name assetCode status"
+                })
+                .populate({
+                    path: "laboratoryId",
+                    match: { collegeId },
+                    select: "name code location"
+                })
+                .sort({ dueDate: 1 })
+                .limit(5),
+
+
+            // Overdue actionable tasks
+
+            MaintenanceTask.find({
+                ...actionableFilter,
+                dueDate: {
+                    $ne: null,
+                    $lt: now
+                }
+            })
+                .populate({
+                    path: "equipmentId",
+                    match: { collegeId },
+                    select: "name assetCode status"
+                })
+                .populate({
+                    path: "laboratoryId",
+                    match: { collegeId },
+                    select: "name code location"
+                })
+                .sort({ dueDate: 1 })
+                .limit(5),
+
+
+            // Recently completed maintenance
+
+            MaintenanceTask.find({
+                ...taskFilter,
+                status: "completed"
+            })
+                .populate({
+                    path: "equipmentId",
+                    match: { collegeId },
+                    select: "name assetCode status"
+                })
+                .populate({
+                    path: "laboratoryId",
+                    match: { collegeId },
+                    select: "name code location"
+                })
+                .sort({ completedAt: -1 })
+                .limit(5)
+        ]);
+
+
+        // 3. Extract status counts
+
+        const assigned =
+            getCount(statusStats, "assigned");
+
+        const inProgress =
+            getCount(statusStats, "in_progress");
+
+        const blocked =
+            getCount(statusStats, "blocked");
+
+        const awaitingReview =
+            getCount(statusStats, "awaiting_review");
+
+        const completed =
+            getCount(statusStats, "completed");
+
+        const cancelled =
+            getCount(statusStats, "cancelled");
+
+        const pendingAssignment =
+            getCount(statusStats, "pending_assignment");
+
+
+        // 4. Calculate total and active tasks
+
+        const total = statusStats.reduce(
+            (sum, item) => sum + item.count,
+            0
+        );
+
+        const totalActive = statusStats
+            .filter(item =>
+                activeMaintenanceStatuses.includes(item._id)
+            )
+            .reduce(
+                (sum, item) => sum + item.count,
+                0
+            );
+
+
+        // 5. Prepare dashboard response
+
+        const dashboard = {
+
+            maintenance: {
+                total,
+                totalActive,
+                pendingAssignment,
+                assigned,
+                inProgress,
+                blocked,
+                awaitingReview,
+                completed,
+                cancelled,
+                overdue: overdueCount
+            },
+
+            priorities: {
+                critical: getCount(priorityStats, "critical"),
+                high: getCount(priorityStats, "high"),
+                medium: getCount(priorityStats, "medium"),
+                low: getCount(priorityStats, "low")
+            },
+
+            maintenanceTypes: {
+                corrective: getCount(typeStats, "corrective"),
+                preventive: getCount(typeStats, "preventive")
+            },
+
+            upcomingTasks,
+
+            overdueTasks,
+
+            recentCompletedTasks,
+
+            timezone: req.college.settings.timezone,
+
+            generatedAt: now
+        };
+
+
+        return res.status(200).json(
+            new ApiResponse(
+                200,
+                dashboard,
+                "Technician dashboard fetched successfully"
+            )
+        );
+    }
+);
+

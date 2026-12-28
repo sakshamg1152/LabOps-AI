@@ -4,6 +4,11 @@ import User from "../models/user.model.js";
 import ApiError from "../utils/ApiError.js";
 import ApiResponse from "../utils/ApiResponse.js";
 import asyncHandler from "../utils/asyncHandler.js";
+import withTransaction from "../utils/withTransaction.js";
+
+import {
+    ensureTechnicianHasNoActiveMaintenance
+} from "../utils/maintenanceGuards.js";
 
 const staffRoles = [
     "faculty",
@@ -352,44 +357,72 @@ export const suspendStaff = asyncHandler(async (req, res) => {
         throw new ApiError(400, "Invalid membership ID");
     }
 
-    const membership = await Membership.findOne({
-        _id: membershipId,
-        collegeId: req.college._id,
-        role: { $in: staffRoles }
-    });
+    const updatedMembership = await withTransaction(
+        async (session) => {
 
-    if (!membership) {
-        throw new ApiError(404, "Staff membership not found");
-    }
+            const membership = await Membership.findOne({
+                _id: membershipId,
+                collegeId: req.college._id,
+                role: { $in: staffRoles }
+            }).session(session);
 
-    if (membership.status !== "active") {
-        throw new ApiError(
-            409,
-            "Only active staff memberships can be suspended"
-        );
-    }
-
-    const updatedMembership = await Membership.findOneAndUpdate(
-        {
-            _id: membershipId,
-            collegeId: req.college._id,
-            role: { $in: staffRoles },
-            status: "active"
-        },
-        {
-            $set: {
-                status: "suspended"
+            if (!membership) {
+                throw new ApiError(
+                    404,
+                    "Staff membership not found"
+                );
             }
-        },
-        {
-            new: true,
-            runValidators: true
+
+            if (membership.status !== "active") {
+                throw new ApiError(
+                    409,
+                    "Only active staff memberships can be suspended"
+                );
+            }
+
+
+            // Check active maintenance for technicians
+
+            if (membership.role === "technician") {
+
+                await ensureTechnicianHasNoActiveMaintenance(
+                    req.college._id,
+                    membership._id,
+                    session
+                );
+            }
+
+
+            const updatedMembership =
+                await Membership.findOneAndUpdate(
+                    {
+                        _id: membershipId,
+                        collegeId: req.college._id,
+                        role: { $in: staffRoles },
+                        status: "active"
+                    },
+                    {
+                        $set: {
+                            status: "suspended"
+                        }
+                    },
+                    {
+                        new: true,
+                        runValidators: true,
+                        session
+                    }
+                );
+
+            if (!updatedMembership) {
+                throw new ApiError(
+                    409,
+                    "Membership status has changed"
+                );
+            }
+
+            return updatedMembership;
         }
     );
-
-    if (!updatedMembership) {
-        throw new ApiError(409, "Membership status has changed");
-    }
 
     return res.status(200).json(
         new ApiResponse(

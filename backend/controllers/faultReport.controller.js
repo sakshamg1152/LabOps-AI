@@ -19,7 +19,9 @@ import {
     faultStatuses
 } from "../utils/faultValidation.js";
 import withTransaction from "../utils/withTransaction.js";
-
+import {
+    ensureFaultNotLinkedToMaintenance
+} from "../utils/maintenanceGuards.js";
 
 const applyFaultFilters = (filter, query) => {
 
@@ -563,6 +565,14 @@ export const resolveFaultReport = asyncHandler(
                         "Only verified faults can be resolved"
                     );
                 }
+
+                // Check whether the fault is linked to active maintenance
+
+                await ensureFaultNotLinkedToMaintenance(
+                    req.college._id,
+                    faultReport._id,
+                    session
+                );
 
                 // 2. Find the equipment
 

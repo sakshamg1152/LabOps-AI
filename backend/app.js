@@ -17,6 +17,7 @@ import labAssistantRoutes from "./routes/labAssistant.routes.js";
 import faultReportRoutes from "./routes/faultReport.routes.js";
 import bookingRoutes from "./routes/booking.routes.js";
 import inspectionRoutes from "./routes/inspection.routes.js";
+import maintenanceRoutes from "./routes/maintenance.routes.js";
 
 import {
     notFound,
@@ -64,6 +65,7 @@ app.use("/api/lab-assistant", labAssistantRoutes);
 app.use("/api/fault-reports", faultReportRoutes);
 app.use("/api/bookings", bookingRoutes);
 app.use("/api/inspections", inspectionRoutes);
+app.use("/api/maintenance", maintenanceRoutes);
 
 
 // Temporary development routes

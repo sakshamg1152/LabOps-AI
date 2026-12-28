@@ -22,24 +22,28 @@ import {
   Ban,
   Boxes,
   Building2,
+  Calendar,
   CalendarCheck,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ClipboardCheck,
   Clock,
   Copy,
   Cpu,
   Download,
   ExternalLink,
   Eye,
+  FileText,
   FlaskConical,
   Globe,
   GraduationCap,
   Info,
   KeyRound,
   LayoutDashboard,
+  ListChecks,
   Loader2,
   LogOut,
   Mail,
@@ -49,6 +53,7 @@ import {
   MapPin,
   Menu,
   Monitor,
+  PauseCircle,
   Pencil,
   Plus,
   Power,
@@ -119,7 +124,20 @@ import {
   updateCollegeProfile,
   updateCollegeSettings,
 } from '../services/college.service';
+import {
+  approveMaintenanceTask,
+  assignTechnician,
+  cancelMaintenanceTask,
+  createMaintenanceTask,
+  getEligibleFaultReports,
+  getEligibleTechnicians,
+  getMaintenanceTaskDetails,
+  getMaintenanceTasks,
+  reassignTechnician,
+  returnMaintenanceTask,
+} from '../services/maintenance.service';
 import { formatRoleLabel } from '../utils/rolePaths';
+import { formatTimestampInTimezone, zonedDateTimeToUtcIso } from '../utils/timezone';
 
 /* -------------------------------------------------------------------------- */
 /* Constants & Navigation Configuration                                       */
@@ -131,6 +149,7 @@ const SIDEBAR_SECTIONS = [
   { id: 'staff', label: 'Staff Management', icon: UserCog },
   { id: 'laboratories', label: 'Laboratories', icon: FlaskConical },
   { id: 'equipment', label: 'Equipment', icon: Cpu },
+  { id: 'maintenance', label: 'Maintenance', icon: Wrench },
   { id: 'inventory', label: 'Inventory', icon: Boxes },
   { id: 'analytics', label: 'Analytics', icon: Activity },
   { id: 'settings', label: 'Settings', icon: Settings },
@@ -258,6 +277,97 @@ const EQUIPMENT_STATUS_TRANSITIONS = {
   faulty: ['under_maintenance'],
   under_maintenance: ['operational', 'faulty'],
   retired: [],
+};
+
+const MAINTENANCE_STATUS_OPTIONS = [
+  { value: 'pending_assignment', label: 'Pending Assignment' },
+  { value: 'assigned', label: 'Assigned' },
+  { value: 'in_progress', label: 'In Progress' },
+  { value: 'blocked', label: 'Blocked' },
+  { value: 'awaiting_review', label: 'Awaiting Review' },
+  { value: 'completed', label: 'Completed' },
+  { value: 'cancelled', label: 'Cancelled' },
+];
+
+const MAINTENANCE_STATUS_BADGE_MAP = {
+  pending_assignment: {
+    label: 'Pending Assignment',
+    className: 'bg-slate-700/45 text-slate-300 border-slate-600/60',
+    color: '#94A3B8',
+  },
+  assigned: {
+    label: 'Assigned',
+    className: 'bg-[#22D3EE]/15 text-[#22D3EE] border-[#22D3EE]/40',
+    color: '#22D3EE',
+  },
+  in_progress: {
+    label: 'In Progress',
+    className: 'bg-[#14B8A6]/15 text-[#2DD4BF] border-[#14B8A6]/40',
+    color: '#14B8A6',
+  },
+  blocked: {
+    label: 'Blocked',
+    className: 'bg-[#F59E0B]/15 text-[#FBBF24] border-[#F59E0B]/40',
+    color: '#F59E0B',
+  },
+  awaiting_review: {
+    label: 'Awaiting Review',
+    className: 'bg-[#8B5CF6]/15 text-[#A78BFA] border-[#8B5CF6]/40',
+    color: '#8B5CF6',
+  },
+  completed: {
+    label: 'Completed',
+    className: 'bg-[#22C55E]/15 text-[#4ADE80] border-[#22C55E]/40',
+    color: '#22C55E',
+  },
+  cancelled: {
+    label: 'Cancelled',
+    className: 'bg-[#EF4444]/15 text-[#F87171] border-[#EF4444]/40',
+    color: '#EF4444',
+  },
+};
+
+const MAINTENANCE_PRIORITY_OPTIONS = [
+  { value: 'low', label: 'Low' },
+  { value: 'medium', label: 'Medium' },
+  { value: 'high', label: 'High' },
+  { value: 'critical', label: 'Critical' },
+];
+
+const MAINTENANCE_PRIORITY_BADGE_MAP = {
+  low: {
+    label: 'Low',
+    className: 'bg-slate-700/45 text-slate-300 border-slate-600/60',
+  },
+  medium: {
+    label: 'Medium',
+    className: 'bg-[#22D3EE]/15 text-[#22D3EE] border-[#22D3EE]/40',
+  },
+  high: {
+    label: 'High',
+    className: 'bg-[#F59E0B]/15 text-[#FBBF24] border-[#F59E0B]/40',
+  },
+  critical: {
+    label: 'Critical',
+    className: 'bg-[#EF4444]/15 text-[#F87171] border-[#EF4444]/40',
+  },
+};
+
+const MAINTENANCE_OUTCOME_LABELS = {
+  repaired: 'Repaired',
+  partially_repaired: 'Partially Repaired',
+  unrepairable: 'Unrepairable',
+  no_fault_found: 'No Fault Found',
+};
+
+const INITIAL_MAINTENANCE_FORM = {
+  equipmentId: '',
+  title: '',
+  description: '',
+  maintenanceType: 'corrective',
+  priority: 'medium',
+  dueDateYmd: '',
+  dueTimeHm: '17:00',
 };
 
 const SPEC_SUGGESTIONS_BY_CATEGORY = {
@@ -1273,6 +1383,86 @@ function OverviewLoadingSkeleton() {
   );
 }
 
+function getMaintActorDisplayName(actor) {
+  if (!actor || typeof actor !== 'object') return null;
+  if (actor.fullName && typeof actor.fullName === 'string') return actor.fullName;
+  if (actor.userId && typeof actor.userId === 'object' && actor.userId.fullName) {
+    return actor.userId.fullName;
+  }
+  return null;
+}
+
+function getMaintEquipmentInfo(task) {
+  const eq = task?.equipmentId;
+  if (!eq || typeof eq !== 'object') {
+    return {
+      id: typeof eq === 'string' ? eq : null,
+      name: 'Equipment Unavailable',
+      assetCode: '',
+      category: '',
+      status: '',
+      condition: '',
+      manufacturer: '',
+      modelNumber: '',
+      specifications: null,
+    };
+  }
+  return {
+    id: eq._id || null,
+    name: eq.name || 'Equipment',
+    assetCode: eq.assetCode || '',
+    category: eq.category || '',
+    status: eq.status || '',
+    condition: eq.condition || '',
+    manufacturer: eq.manufacturer || '',
+    modelNumber: eq.modelNumber || '',
+    specifications: eq.specifications || null,
+  };
+}
+
+function getMaintLabInfo(task) {
+  const lab = task?.laboratoryId;
+  if (!lab || typeof lab !== 'object') {
+    return {
+      id: typeof lab === 'string' ? lab : null,
+      name: 'Laboratory Unavailable',
+      code: '',
+      department: '',
+      location: '',
+    };
+  }
+  return {
+    id: lab._id || null,
+    name: lab.name || 'Laboratory',
+    code: lab.code || '',
+    department: lab.department || '',
+    location: lab.location || '',
+  };
+}
+
+function MaintenanceLoadingSkeleton() {
+  return (
+    <div className="space-y-4" aria-busy="true" aria-label="Loading maintenance tasks">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-7">
+        {Array.from({ length: 7 }).map((_, idx) => (
+          <div
+            key={idx}
+            className="animate-pulse rounded-xl border border-slate-800 bg-[#111C2E]/85 p-4"
+          >
+            <div className="h-3 w-20 rounded bg-slate-800" />
+            <div className="mt-2 h-6 w-10 rounded bg-slate-700/80" />
+          </div>
+        ))}
+      </div>
+      <div className="animate-pulse rounded-2xl border border-slate-800 bg-[#111C2E]/85 p-5 space-y-3">
+        {Array.from({ length: 4 }).map((_, idx) => (
+          <div key={idx} className="h-14 rounded-xl bg-slate-800/70" />
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function SettingsLoadingSkeleton() {
   return (
     <div className="space-y-6" aria-busy="true" aria-label="Loading institution settings">
@@ -1508,6 +1698,66 @@ export default function AdminDashboard() {
   const [isLoadingQR, setIsLoadingQR] = useState(false);
   const [qrModalError, setQrModalError] = useState('');
   const [copiedQrUrl, setCopiedQrUrl] = useState(false);
+
+  // Maintenance Management state
+  const [maintenanceTasks, setMaintenanceTasks] = useState([]);
+  const [unfilteredMaintCounts, setUnfilteredMaintCounts] = useState(null);
+  const [isLoadingMaintenance, setIsLoadingMaintenance] = useState(false);
+  const [isRefreshingMaintenance, setIsRefreshingMaintenance] = useState(false);
+  const [maintenanceFetchError, setMaintenanceFetchError] = useState('');
+  const [hasFetchedMaintenance, setHasFetchedMaintenance] = useState(false);
+  const maintenanceReqRef = useRef(0);
+
+  const [maintSearch, setMaintSearch] = useState('');
+  const [maintStatusFilter, setMaintStatusFilter] = useState('all');
+  const [maintPriorityFilter, setMaintPriorityFilter] = useState('all');
+  const [maintTypeFilter, setMaintTypeFilter] = useState('all');
+  const [maintLabFilter, setMaintLabFilter] = useState('all');
+  const [maintEquipmentFilter, setMaintEquipmentFilter] = useState('all');
+  const [maintTechFilter, setMaintTechFilter] = useState('all');
+
+  const [eligibleTechnicians, setEligibleTechnicians] = useState([]);
+  const [isLoadingTechnicians, setIsLoadingTechnicians] = useState(false);
+  const [techniciansError, setTechniciansError] = useState('');
+
+  // Create Maintenance Task modal state
+  const [createMaintModalOpen, setCreateMaintModalOpen] = useState(false);
+  const [maintForm, setMaintForm] = useState(INITIAL_MAINTENANCE_FORM);
+  const [maintFormErrors, setMaintFormErrors] = useState({});
+  const [maintFormSubmitError, setMaintFormSubmitError] = useState('');
+  const [isCreatingMaint, setIsCreatingMaint] = useState(false);
+  const [eligibleFaults, setEligibleFaults] = useState([]);
+  const [isLoadingEligibleFaults, setIsLoadingEligibleFaults] = useState(false);
+  const [eligibleFaultsError, setEligibleFaultsError] = useState('');
+  const [selectedFaultIds, setSelectedFaultIds] = useState([]);
+  const eligibleFaultsReqRef = useRef(0);
+
+  // Assign / Reassign Technician modal state
+  const [assignModalState, setAssignModalState] = useState(null); // null | { task, mode: 'assign' | 'reassign' }
+  const [selectedTechnicianId, setSelectedTechnicianId] = useState('');
+  const [assignError, setAssignError] = useState('');
+  const [isAssigningTech, setIsAssigningTech] = useState(false);
+
+  // Maintenance Task Details modal state
+  const [detailMaintTaskId, setDetailMaintTaskId] = useState(null);
+  const [detailMaintTaskData, setDetailMaintTaskData] = useState(null);
+  const [isLoadingMaintDetail, setIsLoadingMaintDetail] = useState(false);
+  const [maintDetailError, setMaintDetailError] = useState('');
+  const maintDetailReqRef = useRef(0);
+
+  // Administrator Review (Approve / Return) modal state
+  const [reviewModalTask, setReviewModalTask] = useState(null);
+  const [reviewDecisionMode, setReviewDecisionMode] = useState('approve'); // 'approve' | 'return'
+  const [reviewNotesInput, setReviewNotesInput] = useState('');
+  const [restoreEquipmentChecked, setRestoreEquipmentChecked] = useState(false);
+  const [reviewModalError, setReviewModalError] = useState('');
+  const [isSubmittingReview, setIsSubmittingReview] = useState(false);
+
+  // Cancel Maintenance Task modal state
+  const [cancelMaintModalTask, setCancelMaintModalTask] = useState(null);
+  const [cancelMaintReason, setCancelMaintReason] = useState('');
+  const [cancelMaintError, setCancelMaintError] = useState('');
+  const [isCancellingMaint, setIsCancellingMaint] = useState(false);
 
   const dismissToast = useCallback((id) => {
     setToasts((prev) => prev.filter((item) => item.id !== id));
@@ -1825,6 +2075,150 @@ export default function AdminDashboard() {
     }
   }, []);
 
+  const adminCollegeTimezone =
+    collegeProfile?.settings?.timezone || college?.settings?.timezone || 'Asia/Kolkata';
+
+  const computeMaintenanceCounts = useCallback((list) => {
+    const counts = {
+      total: list.length,
+      pending_assignment: 0,
+      assigned: 0,
+      in_progress: 0,
+      blocked: 0,
+      awaiting_review: 0,
+      completed: 0,
+      cancelled: 0,
+    };
+    list.forEach((task) => {
+      if (Object.prototype.hasOwnProperty.call(counts, task.status)) {
+        counts[task.status] += 1;
+      }
+    });
+    return counts;
+  }, []);
+
+  const fetchEligibleTechniciansList = useCallback(async () => {
+    setIsLoadingTechnicians(true);
+    setTechniciansError('');
+    try {
+      const responseBody = await getEligibleTechnicians();
+      const list = Array.isArray(responseBody?.data) ? responseBody.data : [];
+      setEligibleTechnicians(list);
+      return { ok: true, list };
+    } catch (err) {
+      const msg = !err?.response
+        ? 'Unable to connect to the server. Please check your network.'
+        : err?.response?.data?.message || err?.message || 'Failed to load eligible technicians.';
+      setTechniciansError(msg);
+      return { ok: false, message: msg };
+    } finally {
+      setIsLoadingTechnicians(false);
+    }
+  }, []);
+
+  const buildCurrentMaintBackendFilters = useCallback(
+    () => ({
+      status: maintStatusFilter,
+      priority: maintPriorityFilter,
+      maintenanceType: maintTypeFilter,
+      laboratoryId: maintLabFilter,
+      equipmentId: maintEquipmentFilter,
+      assignedTechnician: maintTechFilter,
+    }),
+    [
+      maintEquipmentFilter,
+      maintLabFilter,
+      maintPriorityFilter,
+      maintStatusFilter,
+      maintTechFilter,
+      maintTypeFilter,
+    ]
+  );
+
+  const fetchMaintenanceTasksList = useCallback(
+    async (filters, { isRefresh = false, alsoRefreshUnfiltered = false } = {}) => {
+      const reqVersion = ++maintenanceReqRef.current;
+
+      if (isRefresh) {
+        setIsRefreshingMaintenance(true);
+      } else {
+        setIsLoadingMaintenance(true);
+      }
+      setMaintenanceFetchError('');
+
+      const activeFilters = filters || {};
+      const isUnfiltered =
+        (!activeFilters.status || activeFilters.status === 'all') &&
+        (!activeFilters.priority || activeFilters.priority === 'all') &&
+        (!activeFilters.maintenanceType || activeFilters.maintenanceType === 'all') &&
+        (!activeFilters.laboratoryId || activeFilters.laboratoryId === 'all') &&
+        (!activeFilters.equipmentId || activeFilters.equipmentId === 'all') &&
+        (!activeFilters.assignedTechnician || activeFilters.assignedTechnician === 'all');
+
+      try {
+        const [filteredResp, unfilteredResp] = await Promise.all([
+          getMaintenanceTasks(activeFilters),
+          !isUnfiltered && alsoRefreshUnfiltered
+            ? getMaintenanceTasks()
+            : Promise.resolve(null),
+        ]);
+
+        if (reqVersion !== maintenanceReqRef.current) {
+          return { ok: false, stale: true };
+        }
+
+        const list = Array.isArray(filteredResp?.data) ? filteredResp.data : [];
+        setMaintenanceTasks(list);
+        setHasFetchedMaintenance(true);
+
+        if (isUnfiltered) {
+          setUnfilteredMaintCounts(computeMaintenanceCounts(list));
+        } else if (unfilteredResp) {
+          const allList = Array.isArray(unfilteredResp?.data) ? unfilteredResp.data : [];
+          setUnfilteredMaintCounts(computeMaintenanceCounts(allList));
+        }
+
+        return { ok: true, list };
+      } catch (err) {
+        if (reqVersion !== maintenanceReqRef.current) {
+          return { ok: false, stale: true };
+        }
+        const message = !err?.response
+          ? 'Unable to connect to the server. Please check your network and try again.'
+          : err?.response?.data?.message ||
+            err?.message ||
+            'Failed to load maintenance tasks.';
+        setMaintenanceFetchError(message);
+        return { ok: false, message };
+      } finally {
+        if (reqVersion === maintenanceReqRef.current) {
+          setIsLoadingMaintenance(false);
+          setIsRefreshingMaintenance(false);
+        }
+      }
+    },
+    [computeMaintenanceCounts]
+  );
+
+  // Sync Maintenance Tasks whenever the Maintenance section or its backend filters change
+  useEffect(() => {
+    if (activeSection !== 'maintenance') return;
+
+    const filters = buildCurrentMaintBackendFilters();
+    const timer = setTimeout(() => {
+      fetchMaintenanceTasksList(filters, {
+        alsoRefreshUnfiltered: unfilteredMaintCounts === null,
+      });
+    }, 0);
+
+    return () => clearTimeout(timer);
+  }, [
+    activeSection,
+    buildCurrentMaintBackendFilters,
+    fetchMaintenanceTasksList,
+    unfilteredMaintCounts,
+  ]);
+
   const handleSelectSection = (sectionId) => {
     setActiveSection(sectionId);
     if (sectionId === 'overview') {
@@ -1858,6 +2252,17 @@ export default function AdminDashboard() {
       if (!hasFetchedLabs && !isLoadingLabs) {
         fetchLaboratories();
       }
+    } else if (sectionId === 'maintenance') {
+      if (!hasFetchedEquipment && !isLoadingEquipment) {
+        fetchEquipment();
+      }
+      if (!hasFetchedLabs && !isLoadingLabs) {
+        fetchLaboratories();
+      }
+      if (!hasFetchedCollegeProfile && !isLoadingCollegeProfile) {
+        fetchCollegeProfile();
+      }
+      fetchEligibleTechniciansList();
     } else if (sectionId === 'settings') {
       if (!hasFetchedCollegeProfile && !isLoadingCollegeProfile) {
         fetchCollegeProfile();
@@ -2320,6 +2725,18 @@ export default function AdminDashboard() {
 
       if (config.domain === 'laboratoryAssistant' && assistantsModalLabId) {
         await fetchAvailableAssistants();
+      }
+
+      if (
+        hasFetchedMaintenance &&
+        (config.domain === 'staff' ||
+          config.domain === 'laboratory' ||
+          config.domain === 'equipment')
+      ) {
+        await fetchMaintenanceTasksList(buildCurrentMaintBackendFilters(), {
+          isRefresh: true,
+          alsoRefreshUnfiltered: true,
+        });
       }
 
       if (refreshResult.ok) {
@@ -3330,6 +3747,12 @@ export default function AdminDashboard() {
 
       setAllocateModalEquipment(null);
       const refreshResult = await fetchEquipment({ isRefresh: true });
+      if (hasFetchedMaintenance) {
+        await fetchMaintenanceTasksList(buildCurrentMaintBackendFilters(), {
+          isRefresh: true,
+          alsoRefreshUnfiltered: true,
+        });
+      }
       if (refreshResult.ok) {
         addToast(
           'success',
@@ -3385,6 +3808,12 @@ export default function AdminDashboard() {
       setStatusModalEquipment(null);
       setConfirmStatusStep(false);
       const refreshResult = await fetchEquipment({ isRefresh: true });
+      if (hasFetchedMaintenance) {
+        await fetchMaintenanceTasksList(buildCurrentMaintBackendFilters(), {
+          isRefresh: true,
+          alsoRefreshUnfiltered: true,
+        });
+      }
       if (refreshResult.ok) {
         addToast('success', 'Status Updated', successMsg);
       } else {
@@ -3441,6 +3870,12 @@ export default function AdminDashboard() {
 
       setRetireModalEquipment(null);
       const refreshResult = await fetchEquipment({ isRefresh: true });
+      if (hasFetchedMaintenance) {
+        await fetchMaintenanceTasksList(buildCurrentMaintBackendFilters(), {
+          isRefresh: true,
+          alsoRefreshUnfiltered: true,
+        });
+      }
       if (refreshResult.ok) {
         addToast('success', 'Equipment Retired', successMsg);
       } else {
@@ -3515,6 +3950,484 @@ export default function AdminDashboard() {
 
   const handlePrintQrLabel = () => {
     window.print();
+  };
+
+  /* ------------------------------------------------------------------------ */
+  /* Maintenance Management Derived Data & Handlers                           */
+  /* ------------------------------------------------------------------------ */
+
+  const maintenanceSummaryCounts = useMemo(() => {
+    if (unfilteredMaintCounts) return unfilteredMaintCounts;
+    return computeMaintenanceCounts(maintenanceTasks);
+  }, [computeMaintenanceCounts, maintenanceTasks, unfilteredMaintCounts]);
+
+  const filteredMaintenanceTasks = useMemo(() => {
+    const query = maintSearch.trim().toLowerCase();
+    if (!query) return maintenanceTasks;
+    return maintenanceTasks.filter((task) => {
+      const eq = getMaintEquipmentInfo(task);
+      return (
+        String(task.title || '').toLowerCase().includes(query) ||
+        String(eq.name || '').toLowerCase().includes(query) ||
+        String(eq.assetCode || '').toLowerCase().includes(query)
+      );
+    });
+  }, [maintSearch, maintenanceTasks]);
+
+  const hasMaintFilters =
+    maintSearch.trim() !== '' ||
+    maintStatusFilter !== 'all' ||
+    maintPriorityFilter !== 'all' ||
+    maintTypeFilter !== 'all' ||
+    maintLabFilter !== 'all' ||
+    maintEquipmentFilter !== 'all' ||
+    maintTechFilter !== 'all';
+
+  const clearMaintFilters = () => {
+    setMaintSearch('');
+    setMaintStatusFilter('all');
+    setMaintPriorityFilter('all');
+    setMaintTypeFilter('all');
+    setMaintLabFilter('all');
+    setMaintEquipmentFilter('all');
+    setMaintTechFilter('all');
+  };
+
+  const eligibleEquipmentForMaintenance = useMemo(() => {
+    return equipmentList.filter((item) => {
+      const labInfo = getEquipmentLabInfo(item);
+      if (item.status === 'retired' || item.status === 'under_maintenance') return false;
+      if (!labInfo.isAllocated || labInfo.isActive === false) return false;
+      return true;
+    });
+  }, [equipmentList]);
+
+  const selectedCreateMaintEquipment = useMemo(
+    () => equipmentList.find((item) => item._id === maintForm.equipmentId) || null,
+    [equipmentList, maintForm.equipmentId]
+  );
+
+  const loadEligibleFaultsForEquipment = useCallback(async (equipmentId) => {
+    const reqVersion = ++eligibleFaultsReqRef.current;
+    if (!equipmentId) {
+      setEligibleFaults([]);
+      setEligibleFaultsError('');
+      setIsLoadingEligibleFaults(false);
+      return;
+    }
+
+    setIsLoadingEligibleFaults(true);
+    setEligibleFaultsError('');
+    setEligibleFaults([]);
+
+    try {
+      const responseBody = await getEligibleFaultReports(equipmentId);
+      if (reqVersion !== eligibleFaultsReqRef.current) return;
+      const list = Array.isArray(responseBody?.data) ? responseBody.data : [];
+      setEligibleFaults(list);
+    } catch (err) {
+      if (reqVersion !== eligibleFaultsReqRef.current) return;
+      const msg = !err?.response
+        ? 'Unable to connect to the server while checking verified faults.'
+        : err?.response?.data?.message ||
+          err?.message ||
+          'Unable to fetch eligible fault reports.';
+      setEligibleFaultsError(msg);
+    } finally {
+      if (reqVersion === eligibleFaultsReqRef.current) {
+        setIsLoadingEligibleFaults(false);
+      }
+    }
+  }, []);
+
+  const refreshMaintenanceAndLinked = useCallback(
+    async (taskId = null) => {
+      const jobs = [
+        fetchMaintenanceTasksList(buildCurrentMaintBackendFilters(), {
+          isRefresh: true,
+          alsoRefreshUnfiltered: true,
+        }),
+        fetchEligibleTechniciansList(),
+      ];
+      if (hasFetchedEquipment) {
+        jobs.push(fetchEquipment({ isRefresh: true }));
+      }
+      if (hasFetchedStaff) {
+        jobs.push(fetchStaff({ isRefresh: true }));
+      }
+      if (hasFetchedDashboard) {
+        jobs.push(fetchAdminDashboard({ isRefresh: true }));
+      }
+      await Promise.all(jobs);
+      if (taskId && detailMaintTaskId === taskId) {
+        try {
+          const resp = await getMaintenanceTaskDetails(taskId);
+          setDetailMaintTaskData(resp?.data || null);
+        } catch {
+          // Ignore detail refresh failure if task closed
+        }
+      }
+    },
+    [
+      buildCurrentMaintBackendFilters,
+      detailMaintTaskId,
+      fetchAdminDashboard,
+      fetchEligibleTechniciansList,
+      fetchEquipment,
+      fetchMaintenanceTasksList,
+      fetchStaff,
+      hasFetchedDashboard,
+      hasFetchedEquipment,
+      hasFetchedStaff,
+    ]
+  );
+
+  const openCreateMaintModal = () => {
+    setMaintForm(INITIAL_MAINTENANCE_FORM);
+    setMaintFormErrors({});
+    setMaintFormSubmitError('');
+    setEligibleFaults([]);
+    setEligibleFaultsError('');
+    setSelectedFaultIds([]);
+    eligibleFaultsReqRef.current += 1;
+    setCreateMaintModalOpen(true);
+    if (!hasFetchedEquipment && !isLoadingEquipment) fetchEquipment();
+    if (!hasFetchedLabs && !isLoadingLabs) fetchLaboratories();
+    if (!hasFetchedCollegeProfile && !isLoadingCollegeProfile) fetchCollegeProfile();
+  };
+
+  const handleMaintFormChange = (field, value) => {
+    setMaintForm((prev) => ({ ...prev, [field]: value }));
+
+    if (field === 'equipmentId') {
+      setSelectedFaultIds([]);
+      setEligibleFaults([]);
+      setEligibleFaultsError('');
+      if (maintForm.maintenanceType === 'corrective' && value) {
+        loadEligibleFaultsForEquipment(value);
+      } else {
+        eligibleFaultsReqRef.current += 1;
+      }
+    } else if (field === 'maintenanceType') {
+      setSelectedFaultIds([]);
+      setEligibleFaults([]);
+      setEligibleFaultsError('');
+      if (value === 'corrective' && maintForm.equipmentId) {
+        loadEligibleFaultsForEquipment(maintForm.equipmentId);
+      } else {
+        eligibleFaultsReqRef.current += 1;
+      }
+    }
+
+    if (maintFormErrors[field] || field === 'maintenanceType' || field === 'equipmentId') {
+      setMaintFormErrors((prev) => {
+        const next = { ...prev };
+        delete next[field];
+        if (field === 'maintenanceType' || field === 'equipmentId') {
+          delete next.faultReportIds;
+        }
+        if (field === 'dueDateYmd' || field === 'dueTimeHm') {
+          delete next.dueDate;
+        }
+        return next;
+      });
+    }
+    if (maintFormSubmitError) setMaintFormSubmitError('');
+  };
+
+  const toggleFaultSelection = (faultId) => {
+    setSelectedFaultIds((prev) => {
+      if (prev.includes(faultId)) {
+        return prev.filter((id) => id !== faultId);
+      }
+      if (prev.length >= 50) return prev;
+      return [...prev, faultId];
+    });
+    if (maintFormErrors.faultReportIds) {
+      setMaintFormErrors((prev) => {
+        const next = { ...prev };
+        delete next.faultReportIds;
+        return next;
+      });
+    }
+  };
+
+  const handleCreateMaintenanceSubmit = async (e) => {
+    e.preventDefault();
+    if (isCreatingMaint) return;
+
+    const errors = {};
+    const title = maintForm.title.trim();
+    const description = maintForm.description.trim();
+    const uniqueFaultIds = Array.from(new Set(selectedFaultIds));
+
+    if (!maintForm.equipmentId) {
+      errors.equipmentId = 'Please select an eligible equipment item.';
+    }
+    if (!title || title.length < 5 || title.length > 150) {
+      errors.title = 'Task title must be between 5 and 150 characters.';
+    }
+    if (!description || description.length < 10 || description.length > 2000) {
+      errors.description = 'Description must be between 10 and 2000 characters.';
+    }
+
+    if (maintForm.maintenanceType === 'corrective') {
+      if (uniqueFaultIds.length === 0) {
+        errors.faultReportIds = 'Select at least one verified fault report for corrective maintenance.';
+      } else if (uniqueFaultIds.length > 50) {
+        errors.faultReportIds = 'You may link at most 50 unique fault reports.';
+      }
+    } else if (
+      selectedCreateMaintEquipment &&
+      selectedCreateMaintEquipment.status !== 'operational'
+    ) {
+      errors.equipmentId = 'Preventive maintenance requires operational equipment.';
+    }
+
+    let dueDateIso = null;
+    if (maintForm.dueDateYmd) {
+      const conv = zonedDateTimeToUtcIso(
+        maintForm.dueDateYmd,
+        maintForm.dueTimeHm || '17:00',
+        adminCollegeTimezone
+      );
+      if (!conv.ok) {
+        errors.dueDate = conv.error;
+      } else if (conv.ms <= Date.now()) {
+        errors.dueDate = 'Due date must be in the future (in the college timezone).';
+      } else {
+        dueDateIso = conv.iso;
+      }
+    }
+
+    if (Object.keys(errors).length > 0) {
+      setMaintFormErrors(errors);
+      return;
+    }
+
+    setIsCreatingMaint(true);
+    setMaintFormSubmitError('');
+
+    try {
+      const payload = {
+        equipmentId: maintForm.equipmentId,
+        title,
+        description,
+        maintenanceType: maintForm.maintenanceType,
+        priority: maintForm.priority,
+        faultReportIds: maintForm.maintenanceType === 'corrective' ? uniqueFaultIds : [],
+        dueDate: dueDateIso,
+      };
+      const responseBody = await createMaintenanceTask(payload);
+      setCreateMaintModalOpen(false);
+      addToast(
+        'success',
+        'Maintenance Task Created',
+        responseBody?.message || 'Maintenance task created successfully.'
+      );
+      await refreshMaintenanceAndLinked();
+    } catch (err) {
+      const msg = !err?.response
+        ? 'Unable to connect to the server. Please check your network.'
+        : err?.response?.data?.message ||
+          err?.message ||
+          'Unable to create maintenance task.';
+      setMaintFormSubmitError(msg);
+      if (err?.response?.status === 409 && maintForm.maintenanceType === 'corrective' && maintForm.equipmentId) {
+        loadEligibleFaultsForEquipment(maintForm.equipmentId);
+      }
+    } finally {
+      setIsCreatingMaint(false);
+    }
+  };
+
+  const openAssignTechnicianModal = (task, mode) => {
+    setAssignModalState({ task, mode });
+    setSelectedTechnicianId('');
+    setAssignError('');
+    fetchEligibleTechniciansList();
+  };
+
+  const handleConfirmAssignTechnician = async (e) => {
+    e.preventDefault();
+    if (!assignModalState?.task?._id || isAssigningTech) return;
+
+    if (!selectedTechnicianId) {
+      setAssignError('Please select a technician.');
+      return;
+    }
+
+    setIsAssigningTech(true);
+    setAssignError('');
+
+    try {
+      const { task, mode } = assignModalState;
+      const responseBody =
+        mode === 'reassign'
+          ? await reassignTechnician(task._id, selectedTechnicianId)
+          : await assignTechnician(task._id, selectedTechnicianId);
+
+      setAssignModalState(null);
+      addToast(
+        'success',
+        mode === 'reassign' ? 'Technician Reassigned' : 'Technician Assigned',
+        responseBody?.message || 'Technician assignment updated successfully.'
+      );
+      await refreshMaintenanceAndLinked(task._id);
+    } catch (err) {
+      const msg = !err?.response
+        ? 'Unable to connect to the server. Please check your network.'
+        : err?.response?.data?.message ||
+          err?.message ||
+          'Unable to update technician assignment.';
+      setAssignError(msg);
+      if (err?.response?.status === 409) {
+        fetchEligibleTechniciansList();
+        refreshMaintenanceAndLinked(assignModalState.task._id);
+      }
+    } finally {
+      setIsAssigningTech(false);
+    }
+  };
+
+  const openMaintTaskDetails = useCallback(async (taskId) => {
+    if (!taskId) return;
+    const reqVersion = ++maintDetailReqRef.current;
+    setDetailMaintTaskId(taskId);
+    setDetailMaintTaskData(null);
+    setMaintDetailError('');
+    setIsLoadingMaintDetail(true);
+
+    try {
+      const responseBody = await getMaintenanceTaskDetails(taskId);
+      if (reqVersion !== maintDetailReqRef.current) return;
+      setDetailMaintTaskData(responseBody?.data || null);
+    } catch (err) {
+      if (reqVersion !== maintDetailReqRef.current) return;
+      setMaintDetailError(
+        !err?.response
+          ? 'Unable to connect to the server.'
+          : err?.response?.data?.message ||
+              err?.message ||
+              'Unable to load maintenance task details.'
+      );
+    } finally {
+      if (reqVersion === maintDetailReqRef.current) {
+        setIsLoadingMaintDetail(false);
+      }
+    }
+  }, []);
+
+  const openReviewMaintModal = async (task, initialMode = 'approve') => {
+    setReviewModalTask(task);
+    setReviewDecisionMode(initialMode);
+    setReviewNotesInput('');
+    setRestoreEquipmentChecked(false);
+    setReviewModalError('');
+    // Fetch full details so diagnosis/workPerformed/resolutionNotes are always available in review modal
+    try {
+      const resp = await getMaintenanceTaskDetails(task._id);
+      if (resp?.data) {
+        setReviewModalTask(resp.data);
+      }
+    } catch {
+      // Fall back to existing task object
+    }
+  };
+
+  const handleConfirmReviewSubmit = async (e) => {
+    e.preventDefault();
+    if (!reviewModalTask?._id || isSubmittingReview) return;
+
+    const trimmedNotes = reviewNotesInput.trim();
+    if (!trimmedNotes || trimmedNotes.length < 10 || trimmedNotes.length > 2000) {
+      setReviewModalError('Review notes must be between 10 and 2000 characters.');
+      return;
+    }
+
+    setIsSubmittingReview(true);
+    setReviewModalError('');
+
+    try {
+      const taskId = reviewModalTask._id;
+      let responseBody;
+      if (reviewDecisionMode === 'approve') {
+        const allowRestore =
+          reviewModalTask.outcome === 'repaired' && Boolean(restoreEquipmentChecked);
+        responseBody = await approveMaintenanceTask(taskId, {
+          reviewNotes: trimmedNotes,
+          restoreEquipment: allowRestore,
+        });
+      } else {
+        responseBody = await returnMaintenanceTask(taskId, {
+          reviewNotes: trimmedNotes,
+        });
+      }
+
+      setReviewModalTask(null);
+      addToast(
+        'success',
+        reviewDecisionMode === 'approve' ? 'Maintenance Approved' : 'Task Returned for Further Work',
+        responseBody?.message || 'Maintenance review submitted successfully.'
+      );
+      await refreshMaintenanceAndLinked(taskId);
+    } catch (err) {
+      const msg = !err?.response
+        ? 'Unable to connect to the server. Please check your network.'
+        : err?.response?.data?.message ||
+          err?.message ||
+          'Unable to complete maintenance review.';
+      // Never silently retry with restoreEquipment: false on 409 conflict
+      setReviewModalError(msg);
+    } finally {
+      setIsSubmittingReview(false);
+    }
+  };
+
+  const openCancelMaintModal = (task) => {
+    setCancelMaintModalTask(task);
+    setCancelMaintReason('');
+    setCancelMaintError('');
+  };
+
+  const handleConfirmCancelMaint = async (e) => {
+    e.preventDefault();
+    if (!cancelMaintModalTask?._id || isCancellingMaint) return;
+
+    const trimmedReason = cancelMaintReason.trim();
+    if (!trimmedReason || trimmedReason.length < 5 || trimmedReason.length > 1000) {
+      setCancelMaintError('Cancellation reason must be between 5 and 1000 characters.');
+      return;
+    }
+
+    setIsCancellingMaint(true);
+    setCancelMaintError('');
+
+    try {
+      const taskId = cancelMaintModalTask._id;
+      const responseBody = await cancelMaintenanceTask(taskId, {
+        cancellationReason: trimmedReason,
+      });
+      setCancelMaintModalTask(null);
+      addToast(
+        'success',
+        'Maintenance Task Cancelled',
+        responseBody?.message || 'Maintenance task cancelled.'
+      );
+      await refreshMaintenanceAndLinked(taskId);
+    } catch (err) {
+      const msg = !err?.response
+        ? 'Unable to connect to the server. Please check your network.'
+        : err?.response?.data?.message ||
+          err?.message ||
+          'Unable to cancel maintenance task.';
+      setCancelMaintError(msg);
+      if (err?.response?.status === 409) {
+        refreshMaintenanceAndLinked(cancelMaintModalTask._id);
+      }
+    } finally {
+      setIsCancellingMaint(false);
+    }
   };
 
   // Escape key support for open dialogs

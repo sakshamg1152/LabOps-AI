@@ -32,3 +32,7 @@ export function getStudentDashboard() {
 export function getFacultyDashboard() {
   return handleRequest(() => api.get('/dashboard/faculty'));
 }
+
+export function getTechnicianDashboard() {
+  return handleRequest(() => api.get('/dashboard/technician'));
+}
