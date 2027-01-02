@@ -12,6 +12,7 @@ import {
   Activity,
   AlertCircle,
   AlertTriangle,
+  Boxes,
   Calendar,
   CalendarCheck,
   CalendarDays,
@@ -33,6 +34,7 @@ import {
   LogOut,
   MapPin,
   Menu,
+  PackagePlus,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -40,6 +42,7 @@ import {
   Send,
   ShieldAlert,
   ShieldCheck,
+  ShoppingCart,
   SlidersHorizontal,
   Sparkles,
   UserCheck,
@@ -77,6 +80,11 @@ import {
   getLaboratoryInspections,
   getMyInspections,
 } from '../services/inspection.service';
+import { getInventoryItems, getLowStockItems } from '../services/inventory.service';
+import {
+  createProcurementRequest,
+  getProcurementRequests,
+} from '../services/procurementRequest.service';
 import { formatRoleLabel } from '../utils/rolePaths';
 
 /* -------------------------------------------------------------------------- */
@@ -90,7 +98,70 @@ const SIDEBAR_SECTIONS = [
   { id: 'faults', label: 'Fault Reports', icon: AlertTriangle, implemented: true },
   { id: 'bookings', label: 'Booking Management', icon: CalendarCheck, implemented: true },
   { id: 'inspections', label: 'Laboratory Inspections', icon: ClipboardCheck, implemented: true },
+  { id: 'procurement', label: 'Procurement Requests', icon: ShoppingCart, implemented: true },
 ];
+
+const INVENTORY_CATEGORY_OPTIONS = [
+  { value: 'computer_component', label: 'Computer Component' },
+  { value: 'peripheral', label: 'Peripheral' },
+  { value: 'network', label: 'Network' },
+  { value: 'electrical', label: 'Electrical' },
+  { value: 'consumable', label: 'Consumable' },
+  { value: 'office', label: 'Office' },
+  { value: 'other', label: 'Other' },
+];
+
+const INVENTORY_CATEGORY_LABELS = Object.fromEntries(
+  INVENTORY_CATEGORY_OPTIONS.map((item) => [item.value, item.label])
+);
+
+const PROCUREMENT_STATUS_OPTIONS = [
+  { value: 'pending', label: 'Pending' },
+  { value: 'approved', label: 'Approved' },
+  { value: 'rejected', label: 'Rejected' },
+  { value: 'ordered', label: 'Ordered' },
+  { value: 'partially_received', label: 'Partially Received' },
+  { value: 'received', label: 'Received' },
+  { value: 'cancelled', label: 'Cancelled' },
+];
+
+const PROCUREMENT_STATUS_BADGE_MAP = {
+  pending: {
+    label: 'Pending',
+    className: 'bg-[#F59E0B]/15 text-[#FBBF24] border-[#F59E0B]/40',
+    dotClass: 'bg-[#F59E0B]',
+  },
+  approved: {
+    label: 'Approved',
+    className: 'bg-[#22D3EE]/15 text-[#22D3EE] border-[#22D3EE]/40',
+    dotClass: 'bg-[#22D3EE]',
+  },
+  rejected: {
+    label: 'Rejected',
+    className: 'bg-[#EF4444]/15 text-[#F87171] border-[#EF4444]/40',
+    dotClass: 'bg-[#EF4444]',
+  },
+  ordered: {
+    label: 'Ordered',
+    className: 'bg-[#38BDF8]/15 text-[#38BDF8] border-[#38BDF8]/40',
+    dotClass: 'bg-[#38BDF8]',
+  },
+  partially_received: {
+    label: 'Partially Received',
+    className: 'bg-[#8B5CF6]/15 text-[#C4B5FD] border-[#8B5CF6]/40',
+    dotClass: 'bg-[#8B5CF6]',
+  },
+  received: {
+    label: 'Received',
+    className: 'bg-[#22C55E]/15 text-[#4ADE80] border-[#22C55E]/40',
+    dotClass: 'bg-[#22C55E]',
+  },
+  cancelled: {
+    label: 'Cancelled',
+    className: 'bg-slate-700/45 text-[#94A3B8] border-slate-600/60',
+    dotClass: 'bg-[#94A3B8]',
+  },
+};
 
 const BOOKING_TYPES = [
   { value: 'individual', label: 'Individual Seat' },
@@ -1395,6 +1466,44 @@ export default function LabAssistantDashboard() {
   const [inspectionDetailTarget, setInspectionDetailTarget] = useState(null);
   const inspectionDetailReqRef = useRef(0);
 
+  // Procurement Requests & Low-Stock Inventory state
+  const [procurementTab, setProcurementTab] = useState('lowStock'); // 'lowStock' | 'requests'
+  const [lowStockItems, setLowStockItems] = useState([]);
+  const [isLoadingLowStock, setIsLoadingLowStock] = useState(false);
+  const [isRefreshingLowStock, setIsRefreshingLowStock] = useState(false);
+  const [lowStockError, setLowStockError] = useState('');
+  const [hasFetchedLowStock, setHasFetchedLowStock] = useState(false);
+  const lowStockReqRef = useRef(0);
+  const [lowStockSearch, setLowStockSearch] = useState('');
+  const [lowStockCategoryFilter, setLowStockCategoryFilter] = useState('all');
+
+  const [activeInventoryItems, setActiveInventoryItems] = useState([]);
+  const [isLoadingActiveInventory, setIsLoadingActiveInventory] = useState(false);
+  const [activeInventoryError, setActiveInventoryError] = useState('');
+  const [hasFetchedActiveInventory, setHasFetchedActiveInventory] = useState(false);
+
+  const [procurementRequests, setProcurementRequests] = useState([]);
+  const [unfilteredProcurementCounts, setUnfilteredProcurementCounts] = useState(null);
+  const [isLoadingProcurements, setIsLoadingProcurements] = useState(false);
+  const [isRefreshingProcurements, setIsRefreshingProcurements] = useState(false);
+  const [procurementsError, setProcurementsError] = useState('');
+  const [hasFetchedProcurements, setHasFetchedProcurements] = useState(false);
+  const procurementReqRef = useRef(0);
+  const [procurementStatusFilter, setProcurementStatusFilter] = useState('all');
+  const [procurementSearch, setProcurementSearch] = useState('');
+
+  // Create Procurement Request modal state
+  const [procurementModalOpen, setProcurementModalOpen] = useState(false);
+  const [procurementPreselectedItem, setProcurementPreselectedItem] = useState(null);
+  const [procurementForm, setProcurementForm] = useState({
+    inventoryItemId: '',
+    quantityRequested: '1',
+    reason: '',
+  });
+  const [procurementFormErrors, setProcurementFormErrors] = useState({});
+  const [procurementSubmitError, setProcurementSubmitError] = useState('');
+  const [isSubmittingProcurement, setIsSubmittingProcurement] = useState(false);
+
   const collegeTimezone = dashboardData?.timezone || '';
 
   const dismissToast = useCallback((id) => {
@@ -2466,6 +2575,165 @@ export default function LabAssistantDashboard() {
   ]);
 
   /* ------------------------------------------------------------------------ */
+  /* Procurement Requests & Low-Stock Inventory Fetchers                      */
+  /* ------------------------------------------------------------------------ */
+
+  const computeProcurementCounts = useCallback((list) => {
+    const counts = {
+      total: list.length,
+      pending: 0,
+      approved: 0,
+      rejected: 0,
+      ordered: 0,
+      partially_received: 0,
+      received: 0,
+      cancelled: 0,
+    };
+    list.forEach((req) => {
+      if (Object.prototype.hasOwnProperty.call(counts, req.status)) {
+        counts[req.status] += 1;
+      }
+    });
+    return counts;
+  }, []);
+
+  const fetchLowStockList = useCallback(
+    async ({ isRefresh = false } = {}) => {
+      const reqVersion = ++lowStockReqRef.current;
+      if (isRefresh) {
+        setIsRefreshingLowStock(true);
+      } else {
+        setIsLoadingLowStock(true);
+      }
+      setLowStockError('');
+
+      try {
+        const responseBody = await getLowStockItems();
+        if (reqVersion !== lowStockReqRef.current) return { ok: false, stale: true };
+        const list = Array.isArray(responseBody?.data) ? responseBody.data : [];
+        setLowStockItems(list);
+        setHasFetchedLowStock(true);
+        return { ok: true, list };
+      } catch (err) {
+        if (reqVersion !== lowStockReqRef.current) return { ok: false, stale: true };
+        const msg = extractErrorMessage(err, 'Failed to load low-stock inventory items.');
+        setLowStockError(msg);
+        if (isRefresh) {
+          addToast('error', 'Refresh Failed', msg);
+        }
+        return { ok: false, message: msg };
+      } finally {
+        if (reqVersion === lowStockReqRef.current) {
+          setIsLoadingLowStock(false);
+          setIsRefreshingLowStock(false);
+        }
+      }
+    },
+    [addToast]
+  );
+
+  const fetchActiveInventoryCatalog = useCallback(async () => {
+    setIsLoadingActiveInventory(true);
+    setActiveInventoryError('');
+
+    try {
+      const responseBody = await getInventoryItems({ isActive: true });
+      const list = Array.isArray(responseBody?.data) ? responseBody.data : [];
+      setActiveInventoryItems(list);
+      setHasFetchedActiveInventory(true);
+      return { ok: true, list };
+    } catch (err) {
+      const msg = extractErrorMessage(err, 'Failed to load active inventory catalog.');
+      setActiveInventoryError(msg);
+      return { ok: false, message: msg };
+    } finally {
+      setIsLoadingActiveInventory(false);
+    }
+  }, []);
+
+  const fetchMyProcurementRequests = useCallback(
+    async (filters, { isRefresh = false, alsoRefreshUnfiltered = false } = {}) => {
+      const reqVersion = ++procurementReqRef.current;
+      if (isRefresh) {
+        setIsRefreshingProcurements(true);
+      } else {
+        setIsLoadingProcurements(true);
+      }
+      setProcurementsError('');
+
+      const activeFilters = filters || {};
+      const isUnfiltered = !activeFilters.status || activeFilters.status === 'all';
+
+      try {
+        const [filteredResp, unfilteredResp] = await Promise.all([
+          getProcurementRequests(activeFilters),
+          !isUnfiltered && alsoRefreshUnfiltered
+            ? getProcurementRequests()
+            : Promise.resolve(null),
+        ]);
+
+        if (reqVersion !== procurementReqRef.current) {
+          return { ok: false, stale: true };
+        }
+
+        const list = Array.isArray(filteredResp?.data) ? filteredResp.data : [];
+        setProcurementRequests(list);
+        setHasFetchedProcurements(true);
+
+        if (isUnfiltered) {
+          setUnfilteredProcurementCounts(computeProcurementCounts(list));
+        } else if (unfilteredResp) {
+          const allList = Array.isArray(unfilteredResp?.data) ? unfilteredResp.data : [];
+          setUnfilteredProcurementCounts(computeProcurementCounts(allList));
+        }
+
+        return { ok: true, list };
+      } catch (err) {
+        if (reqVersion !== procurementReqRef.current) {
+          return { ok: false, stale: true };
+        }
+        const msg = extractErrorMessage(err, 'Failed to load your procurement requests.');
+        setProcurementsError(msg);
+        if (isRefresh) {
+          addToast('error', 'Refresh Failed', msg);
+        }
+        return { ok: false, message: msg };
+      } finally {
+        if (reqVersion === procurementReqRef.current) {
+          setIsLoadingProcurements(false);
+          setIsRefreshingProcurements(false);
+        }
+      }
+    },
+    [addToast, computeProcurementCounts]
+  );
+
+  // Sync procurement data when section or status filter changes
+  useEffect(() => {
+    if (activeSection !== 'procurement') return;
+
+    const timer = setTimeout(() => {
+      if (!hasFetchedLowStock && !isLoadingLowStock) {
+        fetchLowStockList();
+      }
+      fetchMyProcurementRequests(
+        { status: procurementStatusFilter },
+        { alsoRefreshUnfiltered: unfilteredProcurementCounts === null }
+      );
+    }, 0);
+
+    return () => clearTimeout(timer);
+  }, [
+    activeSection,
+    fetchLowStockList,
+    fetchMyProcurementRequests,
+    hasFetchedLowStock,
+    isLoadingLowStock,
+    procurementStatusFilter,
+    unfilteredProcurementCounts,
+  ]);
+
+  /* ------------------------------------------------------------------------ */
   /* Navigation & Action Handlers                                             */
   /* ------------------------------------------------------------------------ */
 
@@ -2564,6 +2832,10 @@ export default function LabAssistantDashboard() {
         if (!conductLabId && assignedLabs.length > 0) {
           setConductLabId(assignedLabs[0]._id);
         }
+      }
+    } else if (sectionId === 'procurement') {
+      if (!hasFetchedLowStock && !isLoadingLowStock) {
+        fetchLowStockList();
       }
     }
   };
@@ -3879,6 +4151,186 @@ export default function LabAssistantDashboard() {
     setMyInspFromDate('');
     setMyInspToDate('');
     setMyInspSearch('');
+  };
+
+  /* ------------------------------------------------------------------------ */
+  /* Procurement Requests Handlers & Derived Data                             */
+  /* ------------------------------------------------------------------------ */
+
+  const filteredLowStockItems = useMemo(() => {
+    const query = lowStockSearch.trim().toLowerCase();
+    return lowStockItems.filter((item) => {
+      if (lowStockCategoryFilter !== 'all' && item.category !== lowStockCategoryFilter) {
+        return false;
+      }
+      if (!query) return true;
+      return (
+        String(item.name || '').toLowerCase().includes(query) ||
+        String(item.sku || '').toLowerCase().includes(query) ||
+        String(item.storageLocation || '').toLowerCase().includes(query) ||
+        String(item.manufacturer || '').toLowerCase().includes(query)
+      );
+    });
+  }, [lowStockCategoryFilter, lowStockItems, lowStockSearch]);
+
+  const hasLowStockFilters =
+    lowStockSearch.trim() !== '' || lowStockCategoryFilter !== 'all';
+
+  const clearLowStockFilters = () => {
+    setLowStockSearch('');
+    setLowStockCategoryFilter('all');
+  };
+
+  const filteredProcurementRequests = useMemo(() => {
+    const query = procurementSearch.trim().toLowerCase();
+    if (!query) return procurementRequests;
+    return procurementRequests.filter((req) => {
+      const item =
+        req.inventoryItemId && typeof req.inventoryItemId === 'object'
+          ? req.inventoryItemId
+          : null;
+      return (
+        String(item?.name || '').toLowerCase().includes(query) ||
+        String(item?.sku || '').toLowerCase().includes(query) ||
+        String(req.reason || '').toLowerCase().includes(query) ||
+        String(req.reviewNotes || '').toLowerCase().includes(query)
+      );
+    });
+  }, [procurementRequests, procurementSearch]);
+
+  const hasProcurementFilters =
+    procurementStatusFilter !== 'all' || procurementSearch.trim() !== '';
+
+  const clearProcurementFilters = () => {
+    setProcurementStatusFilter('all');
+    setProcurementSearch('');
+  };
+
+  const procurementSummaryCounts = useMemo(() => {
+    if (unfilteredProcurementCounts) return unfilteredProcurementCounts;
+    return computeProcurementCounts(procurementRequests);
+  }, [computeProcurementCounts, procurementRequests, unfilteredProcurementCounts]);
+
+  const modalInventoryOptions = useMemo(() => {
+    const map = new Map();
+    lowStockItems.forEach((item) => {
+      if (item?._id) map.set(item._id, item);
+    });
+    activeInventoryItems.forEach((item) => {
+      if (item?._id && !map.has(item._id)) {
+        map.set(item._id, item);
+      }
+    });
+    if (procurementPreselectedItem?._id && !map.has(procurementPreselectedItem._id)) {
+      map.set(procurementPreselectedItem._id, procurementPreselectedItem);
+    }
+    return Array.from(map.values()).sort((a, b) =>
+      String(a.name || '').localeCompare(String(b.name || ''))
+    );
+  }, [activeInventoryItems, lowStockItems, procurementPreselectedItem]);
+
+  const selectedModalInventoryItem = useMemo(() => {
+    if (!procurementForm.inventoryItemId) return null;
+    return (
+      modalInventoryOptions.find((item) => item._id === procurementForm.inventoryItemId) ||
+      procurementPreselectedItem ||
+      null
+    );
+  }, [modalInventoryOptions, procurementForm.inventoryItemId, procurementPreselectedItem]);
+
+  const openProcurementModal = useCallback(
+    (item = null) => {
+      const suggestedQty = item
+        ? Math.max((item.minimumStockLevel ?? 0) - (item.quantity ?? 0), 1)
+        : 1;
+      setProcurementPreselectedItem(item);
+      setProcurementForm({
+        inventoryItemId: item?._id || '',
+        quantityRequested: String(suggestedQty),
+        reason: item
+          ? `Low stock replenishment for ${item.name} (${item.sku || 'SKU'})`
+          : '',
+      });
+      setProcurementFormErrors({});
+      setProcurementSubmitError('');
+      setProcurementModalOpen(true);
+
+      if (!hasFetchedActiveInventory && !isLoadingActiveInventory) {
+        fetchActiveInventoryCatalog();
+      }
+    },
+    [fetchActiveInventoryCatalog, hasFetchedActiveInventory, isLoadingActiveInventory]
+  );
+
+  const handleProcurementFieldChange = (field, value) => {
+    setProcurementForm((prev) => ({ ...prev, [field]: value }));
+    if (procurementFormErrors[field]) {
+      setProcurementFormErrors((prev) => {
+        const next = { ...prev };
+        delete next[field];
+        return next;
+      });
+    }
+    if (procurementSubmitError) setProcurementSubmitError('');
+  };
+
+  const handleSubmitProcurementRequest = async (e) => {
+    e.preventDefault();
+    if (isSubmittingProcurement) return;
+
+    const errors = {};
+    if (!procurementForm.inventoryItemId) {
+      errors.inventoryItemId = 'Please select an inventory item.';
+    }
+
+    const qtyNum = Number(procurementForm.quantityRequested);
+    if (!Number.isInteger(qtyNum) || qtyNum < 1) {
+      errors.quantityRequested = 'Requested quantity must be a positive whole number.';
+    }
+
+    const trimmedReason = procurementForm.reason.trim();
+    if (!trimmedReason) {
+      errors.reason = 'Please enter a valid procurement reason.';
+    } else if (trimmedReason.length > 1000) {
+      errors.reason = 'Reason must not exceed 1000 characters.';
+    }
+
+    if (Object.keys(errors).length > 0) {
+      setProcurementFormErrors(errors);
+      return;
+    }
+
+    setIsSubmittingProcurement(true);
+    setProcurementSubmitError('');
+
+    try {
+      const responseBody = await createProcurementRequest({
+        inventoryItemId: procurementForm.inventoryItemId,
+        quantityRequested: qtyNum,
+        reason: trimmedReason,
+      });
+
+      setProcurementModalOpen(false);
+      setProcurementPreselectedItem(null);
+      setProcurementTab('requests');
+
+      addToast(
+        'success',
+        'Procurement Request Submitted',
+        responseBody?.message || 'Your procurement request has been submitted for administrator review.'
+      );
+
+      await fetchMyProcurementRequests(
+        { status: procurementStatusFilter },
+        { isRefresh: true, alsoRefreshUnfiltered: true }
+      );
+    } catch (err) {
+      setProcurementSubmitError(
+        extractErrorMessage(err, 'Failed to submit procurement request.')
+      );
+    } finally {
+      setIsSubmittingProcurement(false);
+    }
   };
 
   const activeSectionMeta =
@@ -7321,7 +7773,7 @@ export default function LabAssistantDashboard() {
                   </>
                 )}
               </Motion.div>
-            ) : (
+            ) : activeSection === 'inspections' ? (
               <Motion.div
                 key="lab-assistant-inspections"
                 initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
@@ -8405,6 +8857,545 @@ export default function LabAssistantDashboard() {
                                       })}
                                     </div>
                                   )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </Motion.div>
+                  )}
+                </AnimatePresence>
+              </Motion.div>
+            ) : (
+              /* ============================================================ */
+              /* PROCUREMENT REQUESTS SECTION (LAB ASSISTANT)                 */
+              /* ============================================================ */
+              <Motion.div
+                key="lab-assistant-procurement"
+                initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={prefersReducedMotion ? undefined : { opacity: 0, y: -10 }}
+                transition={{ duration: prefersReducedMotion ? 0 : 0.25 }}
+                className="space-y-6"
+              >
+                {/* Header & Actions */}
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div>
+                    <p className="text-sm text-[#94A3B8]">
+                      Monitor low-stock inventory items needing replenishment and track the status
+                      of your submitted procurement requests.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <Motion.button
+                      type="button"
+                      onClick={() => openProcurementModal(null)}
+                      whileHover={prefersReducedMotion ? undefined : { y: -1 }}
+                      whileTap={prefersReducedMotion ? undefined : { scale: 0.98 }}
+                      className="inline-flex items-center gap-2 rounded-xl bg-[#22D3EE] px-4 py-2 text-xs font-semibold text-[#080F1C] hover:bg-[#38BDF8]"
+                    >
+                      <PackagePlus className="h-3.5 w-3.5" />
+                      Request Procurement
+                    </Motion.button>
+
+                    <Motion.button
+                      type="button"
+                      onClick={() => {
+                        if (procurementTab === 'lowStock') {
+                          fetchLowStockList({ isRefresh: true });
+                        } else {
+                          fetchMyProcurementRequests(
+                            { status: procurementStatusFilter },
+                            { isRefresh: true, alsoRefreshUnfiltered: true }
+                          );
+                        }
+                      }}
+                      disabled={
+                        procurementTab === 'lowStock'
+                          ? isLoadingLowStock || isRefreshingLowStock
+                          : isLoadingProcurements || isRefreshingProcurements
+                      }
+                      whileHover={prefersReducedMotion ? undefined : { y: -1 }}
+                      whileTap={prefersReducedMotion ? undefined : { scale: 0.98 }}
+                      className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-[#111C2E] px-3.5 py-2 text-xs font-medium text-[#F1F5F9] hover:border-[#22D3EE]/50 hover:text-[#22D3EE] disabled:opacity-60"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${
+                          (procurementTab === 'lowStock'
+                            ? isRefreshingLowStock
+                            : isRefreshingProcurements)
+                            ? 'animate-spin'
+                            : ''
+                        }`}
+                      />
+                      Refresh
+                    </Motion.button>
+                  </div>
+                </div>
+
+                {/* Summary Strip */}
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                  {[
+                    {
+                      label: 'Low-Stock Items',
+                      value: lowStockItems.length,
+                      color: '#F59E0B',
+                    },
+                    {
+                      label: 'My Total Requests',
+                      value: procurementSummaryCounts.total,
+                      color: '#F1F5F9',
+                    },
+                    {
+                      label: 'Pending Review',
+                      value: procurementSummaryCounts.pending,
+                      color: '#FBBF24',
+                    },
+                    {
+                      label: 'Approved / In Progress',
+                      value:
+                        procurementSummaryCounts.approved +
+                        procurementSummaryCounts.ordered +
+                        procurementSummaryCounts.partially_received,
+                      color: '#22D3EE',
+                    },
+                    {
+                      label: 'Received',
+                      value: procurementSummaryCounts.received,
+                      color: '#4ADE80',
+                    },
+                  ].map((card) => (
+                    <div
+                      key={card.label}
+                      className="rounded-xl border border-slate-800/90 bg-[#111C2E]/90 p-4"
+                    >
+                      <p className="text-[11px] font-medium text-[#94A3B8]">{card.label}</p>
+                      <p
+                        className="mt-1.5 font-display text-2xl font-bold"
+                        style={{ color: card.color }}
+                      >
+                        <AnimatedNumber value={card.value} />
+                      </p>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Internal Tabs */}
+                <div
+                  role="tablist"
+                  aria-label="Procurement management tabs"
+                  className="inline-flex flex-wrap gap-1 rounded-xl border border-slate-800 bg-[#111C2E]/90 p-1"
+                >
+                  {[
+                    {
+                      id: 'lowStock',
+                      label: `Low-Stock Inventory (${lowStockItems.length})`,
+                      icon: Boxes,
+                    },
+                    {
+                      id: 'requests',
+                      label: `My Procurement Requests (${procurementSummaryCounts.total})`,
+                      icon: ShoppingCart,
+                    },
+                  ].map((tab) => {
+                    const TabIcon = tab.icon;
+                    const active = procurementTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setProcurementTab(tab.id)}
+                        className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs sm:text-sm font-medium transition-colors ${
+                          active
+                            ? 'bg-[#22D3EE] text-[#080F1C] font-semibold'
+                            : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                        }`}
+                      >
+                        <TabIcon className="h-3.5 w-3.5" />
+                        <span>{tab.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <AnimatePresence mode="wait">
+                  {procurementTab === 'lowStock' ? (
+                    <Motion.div
+                      key="procurement-tab-low-stock"
+                      initial={prefersReducedMotion ? false : { opacity: 0, y: 8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={prefersReducedMotion ? undefined : { opacity: 0, y: -8 }}
+                      transition={{ duration: prefersReducedMotion ? 0 : 0.2 }}
+                      className="space-y-4"
+                    >
+                      {/* Low-Stock Search & Category Filter */}
+                      <div className="rounded-2xl border border-slate-800 bg-[#111C2E]/90 p-4 space-y-3">
+                        <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
+                          <div className="relative md:col-span-6">
+                            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
+                            <input
+                              type="text"
+                              value={lowStockSearch}
+                              onChange={(e) => setLowStockSearch(e.target.value)}
+                              placeholder="Search low-stock items by name, SKU, or storage location..."
+                              aria-label="Search low-stock inventory"
+                              className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/80 py-2 pl-9 pr-3 text-xs text-[#F1F5F9] placeholder-[#94A3B8]/55 focus:border-[#22D3EE] focus:outline-none"
+                            />
+                          </div>
+
+                          <div className="md:col-span-4">
+                            <select
+                              aria-label="Filter low-stock by category"
+                              value={lowStockCategoryFilter}
+                              onChange={(e) => setLowStockCategoryFilter(e.target.value)}
+                              className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/80 px-3 py-2 text-xs text-[#F1F5F9] focus:border-[#22D3EE] focus:outline-none"
+                            >
+                              <option value="all">All Categories</option>
+                              {INVENTORY_CATEGORY_OPTIONS.map((cat) => (
+                                <option key={cat.value} value={cat.value}>
+                                  {cat.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div className="flex items-center justify-end md:col-span-2">
+                            {hasLowStockFilters && (
+                              <button
+                                type="button"
+                                onClick={clearLowStockFilters}
+                                className="inline-flex items-center gap-1 rounded-xl border border-slate-700 px-3 py-2 text-xs text-[#94A3B8] hover:border-[#22D3EE]/50 hover:text-[#22D3EE]"
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" />
+                                Clear
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="text-xs text-[#94A3B8]">
+                          Showing{' '}
+                          <strong className="text-[#F1F5F9]">{filteredLowStockItems.length}</strong>{' '}
+                          low-stock {filteredLowStockItems.length === 1 ? 'item' : 'items'} requiring
+                          replenishment attention
+                        </div>
+                      </div>
+
+                      {lowStockError && !isLoadingLowStock && (
+                        <div className="flex items-start gap-2 rounded-xl border border-[#EF4444]/40 bg-[#EF4444]/10 p-3 text-xs text-[#FCA5A5]">
+                          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                          <span>{lowStockError}</span>
+                        </div>
+                      )}
+
+                      {isLoadingLowStock && !hasFetchedLowStock ? (
+                        <InspectionsSkeleton />
+                      ) : isRefreshingLowStock ? (
+                        <InspectionsSkeleton />
+                      ) : filteredLowStockItems.length === 0 ? (
+                        <div className="rounded-2xl border border-dashed border-slate-800 bg-[#111C2E]/70 p-12 text-center">
+                          <Boxes className="mx-auto h-10 w-10 text-[#94A3B8]/60" />
+                          <h2 className="mt-3 font-display text-base font-semibold text-[#F1F5F9]">
+                            {hasLowStockFilters
+                              ? 'No Matching Low-Stock Items'
+                              : 'No Low-Stock Items Right Now'}
+                          </h2>
+                          <p className="mt-1 text-xs text-[#94A3B8]">
+                            {hasLowStockFilters
+                              ? 'Adjust your search or category filter to view other low-stock items.'
+                              : 'All active institutional inventory items are currently above minimum stock thresholds. You can still submit a procurement request for any active item.'}
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                          {filteredLowStockItems.map((item) => {
+                            const currentQty = item.quantity ?? 0;
+                            const minLevel = item.minimumStockLevel ?? 0;
+                            const isOutOfStock = currentQty <= 0;
+                            const categoryLabel =
+                              INVENTORY_CATEGORY_LABELS[item.category] || item.category || 'Other';
+
+                            return (
+                              <div
+                                key={item._id}
+                                className="flex flex-col justify-between rounded-2xl border border-slate-800/90 bg-[#111C2E]/90 p-5 space-y-4 hover:border-slate-700 transition-colors"
+                              >
+                                <div className="space-y-3">
+                                  <div className="flex flex-wrap items-start justify-between gap-2">
+                                    <div className="min-w-0">
+                                      <h3 className="font-display text-base font-bold text-[#F1F5F9]">
+                                        {item.name}
+                                      </h3>
+                                      <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+                                        {item.sku && (
+                                          <span className="font-mono-tech text-[#22D3EE]">
+                                            {item.sku}
+                                          </span>
+                                        )}
+                                        <span className="rounded-md border border-slate-700 bg-[#080F1C]/80 px-2 py-0.5 text-[11px] text-[#94A3B8]">
+                                          {categoryLabel}
+                                        </span>
+                                      </div>
+                                    </div>
+
+                                    <span
+                                      className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                                        isOutOfStock
+                                          ? 'border-[#EF4444]/40 bg-[#EF4444]/15 text-[#F87171]'
+                                          : 'border-[#F59E0B]/40 bg-[#F59E0B]/15 text-[#FBBF24]'
+                                      }`}
+                                    >
+                                      {isOutOfStock ? 'Out of Stock' : 'Low Stock'}
+                                    </span>
+                                  </div>
+
+                                  <div className="grid grid-cols-3 gap-2 rounded-xl border border-slate-800/80 bg-[#080F1C]/75 p-3 text-xs">
+                                    <div>
+                                      <span className="text-[11px] text-[#94A3B8]">Current Stock</span>
+                                      <p
+                                        className={`mt-0.5 font-mono-tech font-bold ${
+                                          isOutOfStock ? 'text-[#F87171]' : 'text-[#FBBF24]'
+                                        }`}
+                                      >
+                                        {currentQty} {item.unit}
+                                      </p>
+                                    </div>
+                                    <div>
+                                      <span className="text-[11px] text-[#94A3B8]">Min. Level</span>
+                                      <p className="mt-0.5 font-mono-tech font-semibold text-[#F1F5F9]">
+                                        {minLevel} {item.unit}
+                                      </p>
+                                    </div>
+                                    <div>
+                                      <span className="text-[11px] text-[#94A3B8]">Unit</span>
+                                      <p className="mt-0.5 font-medium capitalize text-[#F1F5F9]">
+                                        {item.unit || '—'}
+                                      </p>
+                                    </div>
+                                  </div>
+
+                                  {item.storageLocation && (
+                                    <p className="flex items-center gap-1.5 text-xs text-[#94A3B8]">
+                                      <MapPin className="h-3.5 w-3.5 shrink-0 text-[#14B8A6]" />
+                                      <span>Storage Location: {item.storageLocation}</span>
+                                    </p>
+                                  )}
+                                </div>
+
+                                <div className="flex items-center justify-end border-t border-slate-800/80 pt-3">
+                                  <button
+                                    type="button"
+                                    onClick={() => openProcurementModal(item)}
+                                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#22D3EE] px-3.5 py-2 text-xs font-semibold text-[#080F1C] hover:bg-[#38BDF8]"
+                                  >
+                                    <PackagePlus className="h-3.5 w-3.5" />
+                                    Request Procurement
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </Motion.div>
+                  ) : (
+                    <Motion.div
+                      key="procurement-tab-requests"
+                      initial={prefersReducedMotion ? false : { opacity: 0, y: 8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={prefersReducedMotion ? undefined : { opacity: 0, y: -8 }}
+                      transition={{ duration: prefersReducedMotion ? 0 : 0.2 }}
+                      className="space-y-4"
+                    >
+                      {/* My Procurement Requests Filters */}
+                      <div className="rounded-2xl border border-slate-800 bg-[#111C2E]/90 p-4 space-y-3">
+                        <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
+                          <div className="relative md:col-span-6">
+                            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
+                            <input
+                              type="text"
+                              value={procurementSearch}
+                              onChange={(e) => setProcurementSearch(e.target.value)}
+                              placeholder="Search by inventory item, SKU, reason, or review notes..."
+                              aria-label="Search my procurement requests"
+                              className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/80 py-2 pl-9 pr-3 text-xs text-[#F1F5F9] placeholder-[#94A3B8]/55 focus:border-[#22D3EE] focus:outline-none"
+                            />
+                          </div>
+
+                          <div className="md:col-span-4">
+                            <select
+                              aria-label="Filter procurement requests by status"
+                              value={procurementStatusFilter}
+                              onChange={(e) => setProcurementStatusFilter(e.target.value)}
+                              className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/80 px-3 py-2 text-xs text-[#F1F5F9] focus:border-[#22D3EE] focus:outline-none"
+                            >
+                              <option value="all">All Statuses</option>
+                              {PROCUREMENT_STATUS_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div className="flex items-center justify-end md:col-span-2">
+                            {hasProcurementFilters && (
+                              <button
+                                type="button"
+                                onClick={clearProcurementFilters}
+                                className="inline-flex items-center gap-1 rounded-xl border border-slate-700 px-3 py-2 text-xs text-[#94A3B8] hover:border-[#22D3EE]/50 hover:text-[#22D3EE]"
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" />
+                                Clear
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="text-xs text-[#94A3B8]">
+                          Showing{' '}
+                          <strong className="text-[#F1F5F9]">
+                            {filteredProcurementRequests.length}
+                          </strong>{' '}
+                          of{' '}
+                          <strong className="text-[#F1F5F9]">
+                            {procurementSummaryCounts.total}
+                          </strong>{' '}
+                          submitted procurement{' '}
+                          {procurementSummaryCounts.total === 1 ? 'request' : 'requests'}
+                        </div>
+                      </div>
+
+                      {procurementsError && !isLoadingProcurements && (
+                        <div className="flex items-start gap-2 rounded-xl border border-[#EF4444]/40 bg-[#EF4444]/10 p-3 text-xs text-[#FCA5A5]">
+                          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                          <span>{procurementsError}</span>
+                        </div>
+                      )}
+
+                      {isLoadingProcurements && !hasFetchedProcurements ? (
+                        <InspectionsSkeleton />
+                      ) : isRefreshingProcurements ? (
+                        <InspectionsSkeleton />
+                      ) : filteredProcurementRequests.length === 0 ? (
+                        <div className="rounded-2xl border border-dashed border-slate-800 bg-[#111C2E]/70 p-12 text-center">
+                          <ShoppingCart className="mx-auto h-10 w-10 text-[#94A3B8]/60" />
+                          <h2 className="mt-3 font-display text-base font-semibold text-[#F1F5F9]">
+                            No Procurement Requests Found
+                          </h2>
+                          <p className="mt-1 text-xs text-[#94A3B8]">
+                            {hasProcurementFilters
+                              ? 'No procurement requests match your current filters.'
+                              : 'Submit a procurement request from the Low-Stock Inventory tab when supplies run low.'}
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="space-y-3">
+                          {filteredProcurementRequests.map((req) => {
+                            const itemObj =
+                              req.inventoryItemId && typeof req.inventoryItemId === 'object'
+                                ? req.inventoryItemId
+                                : null;
+                            const statusBadge = PROCUREMENT_STATUS_BADGE_MAP[req.status] || {
+                              label: req.status || 'Unknown',
+                              className: 'bg-slate-700/45 text-[#94A3B8] border-slate-600/60',
+                              dotClass: 'bg-[#94A3B8]',
+                            };
+                            const unitLabel = itemObj?.unit ? ` ${itemObj.unit}` : '';
+                            const categoryLabel = itemObj?.category
+                              ? INVENTORY_CATEGORY_LABELS[itemObj.category] || itemObj.category
+                              : null;
+
+                            return (
+                              <div
+                                key={req._id}
+                                className="rounded-2xl border border-slate-800/90 bg-[#111C2E]/90 p-5 space-y-3"
+                              >
+                                <div className="flex flex-wrap items-start justify-between gap-3">
+                                  <div className="min-w-0 space-y-1">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <h3 className="font-display text-base font-bold text-[#F1F5F9]">
+                                        {itemObj?.name || 'Inventory Item'}
+                                      </h3>
+                                      {itemObj?.sku && (
+                                        <span className="font-mono-tech text-xs text-[#22D3EE]">
+                                          {itemObj.sku}
+                                        </span>
+                                      )}
+                                      {categoryLabel && (
+                                        <span className="rounded-md border border-slate-700 bg-[#080F1C]/80 px-2 py-0.5 text-[11px] text-[#94A3B8]">
+                                          {categoryLabel}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="font-mono-tech text-[11px] text-[#94A3B8]">
+                                      Submitted:{' '}
+                                      {formatTimestampInTimezone(req.createdAt, collegeTimezone)}
+                                      {req.reviewedAt
+                                        ? ` • Reviewed: ${formatTimestampInTimezone(
+                                            req.reviewedAt,
+                                            collegeTimezone
+                                          )}`
+                                        : ''}
+                                    </p>
+                                  </div>
+
+                                  <span
+                                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${statusBadge.className}`}
+                                  >
+                                    <span
+                                      className={`h-1.5 w-1.5 rounded-full ${statusBadge.dotClass}`}
+                                    />
+                                    {statusBadge.label}
+                                  </span>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-4 rounded-xl border border-slate-800/80 bg-[#080F1C]/75 px-3.5 py-2.5 text-xs">
+                                  <span className="text-[#94A3B8]">
+                                    Requested:{' '}
+                                    <strong className="font-mono-tech text-[#F1F5F9]">
+                                      {req.quantityRequested}
+                                      {unitLabel}
+                                    </strong>
+                                  </span>
+                                  <span className="text-[#94A3B8]">
+                                    Approved:{' '}
+                                    <strong className="font-mono-tech text-[#22D3EE]">
+                                      {req.status === 'pending' && !(req.quantityApproved > 0)
+                                        ? 'Pending'
+                                        : `${req.quantityApproved ?? 0}${unitLabel}`}
+                                    </strong>
+                                  </span>
+                                  <span className="text-[#94A3B8]">
+                                    Received:{' '}
+                                    <strong className="font-mono-tech text-[#4ADE80]">
+                                      {req.quantityReceived ?? 0}
+                                      {unitLabel}
+                                    </strong>
+                                  </span>
+                                  {typeof itemObj?.quantity === 'number' && (
+                                    <span className="ml-auto font-mono-tech text-[11px] text-[#94A3B8]">
+                                      Current Stock: {itemObj.quantity}
+                                      {unitLabel}
+                                    </span>
+                                  )}
+                                </div>
+
+                                <p className="text-xs leading-relaxed text-[#94A3B8]">
+                                  <span className="font-semibold text-[#F1F5F9]">Reason: </span>
+                                  {req.reason}
+                                </p>
+
+                                {req.reviewNotes && (
+                                  <div className="rounded-xl border border-slate-800 bg-[#080F1C]/75 p-3 text-xs text-[#94A3B8]">
+                                    <strong className="text-[#F1F5F9]">
+                                      Administrator Review Notes:{' '}
+                                    </strong>
+                                    {req.reviewNotes}
+                                  </div>
+                                )}
                               </div>
                             );
                           })}
@@ -10472,6 +11463,221 @@ export default function LabAssistantDashboard() {
                   Discard & Continue
                 </button>
               </div>
+            </Motion.div>
+          </Motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ==================================================================== */}
+      {/* Request Procurement Modal                                            */}
+      {/* ==================================================================== */}
+      <AnimatePresence>
+        {procurementModalOpen && (
+          <Motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => !isSubmittingProcurement && setProcurementModalOpen(false)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#080F1C]/80 p-4 backdrop-blur-sm"
+          >
+            <Motion.div
+              initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.96, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={prefersReducedMotion ? undefined : { opacity: 0, scale: 0.96, y: 12 }}
+              transition={{ duration: prefersReducedMotion ? 0 : 0.2 }}
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="assistant-request-procurement-title"
+              className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-[#22D3EE]/35 bg-[#111C2E] p-6 shadow-2xl"
+            >
+              <form onSubmit={handleSubmitProcurementRequest} className="space-y-4">
+                <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+                  <div className="flex items-center gap-3">
+                    <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#22D3EE]/40 bg-[#22D3EE]/12 text-[#22D3EE]">
+                      <PackagePlus className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <h2
+                        id="assistant-request-procurement-title"
+                        className="font-display text-lg font-bold text-[#F1F5F9]"
+                      >
+                        Request Procurement
+                      </h2>
+                      <p className="text-xs text-[#94A3B8]">
+                        Submit an inventory replenishment request for administrator approval.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isSubmittingProcurement}
+                    onClick={() => setProcurementModalOpen(false)}
+                    className="rounded-lg p-1 text-[#94A3B8] hover:text-[#F1F5F9]"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                {procurementSubmitError && (
+                  <div className="flex items-start gap-2 rounded-xl border border-[#EF4444]/40 bg-[#EF4444]/10 p-3 text-xs text-[#FCA5A5]">
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>{procurementSubmitError}</span>
+                  </div>
+                )}
+
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="assistant-procurement-item"
+                      className="text-xs font-medium text-[#F1F5F9]"
+                    >
+                      Inventory Item <span className="text-[#F87171]">*</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={fetchActiveInventoryCatalog}
+                      disabled={isLoadingActiveInventory || isSubmittingProcurement}
+                      className="inline-flex items-center gap-1 text-[11px] text-[#22D3EE] hover:underline disabled:opacity-60"
+                    >
+                      <RefreshCw
+                        className={`h-3 w-3 ${isLoadingActiveInventory ? 'animate-spin' : ''}`}
+                      />
+                      Refresh Items
+                    </button>
+                  </div>
+                  <select
+                    id="assistant-procurement-item"
+                    value={procurementForm.inventoryItemId}
+                    onChange={(e) =>
+                      handleProcurementFieldChange('inventoryItemId', e.target.value)
+                    }
+                    disabled={isSubmittingProcurement || isLoadingActiveInventory}
+                    className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/85 px-3.5 py-2.5 text-sm text-[#F1F5F9] focus:border-[#22D3EE] focus:outline-none"
+                  >
+                    <option value="">
+                      {isLoadingActiveInventory
+                        ? 'Loading active inventory items...'
+                        : 'Select an active inventory item'}
+                    </option>
+                    {modalInventoryOptions.map((item) => (
+                      <option key={item._id} value={item._id}>
+                        {item.name} ({item.sku}) — Stock: {item.quantity ?? 0} {item.unit}
+                      </option>
+                    ))}
+                  </select>
+                  {activeInventoryError && (
+                    <p className="mt-1 text-[11px] text-[#FBBF24]">{activeInventoryError}</p>
+                  )}
+                  {procurementFormErrors.inventoryItemId && (
+                    <p className="mt-1 text-xs text-[#FCA5A5]">
+                      {procurementFormErrors.inventoryItemId}
+                    </p>
+                  )}
+                </div>
+
+                {selectedModalInventoryItem && (
+                  <div className="grid grid-cols-3 gap-2 rounded-xl border border-slate-800 bg-[#080F1C]/80 p-3 text-xs">
+                    <div>
+                      <span className="text-[11px] text-[#94A3B8]">Current Stock</span>
+                      <p className="font-mono-tech font-semibold text-[#FBBF24]">
+                        {selectedModalInventoryItem.quantity ?? 0}{' '}
+                        {selectedModalInventoryItem.unit}
+                      </p>
+                    </div>
+                    <div>
+                      <span className="text-[11px] text-[#94A3B8]">Min. Level</span>
+                      <p className="font-mono-tech font-semibold text-[#F1F5F9]">
+                        {selectedModalInventoryItem.minimumStockLevel ?? 0}{' '}
+                        {selectedModalInventoryItem.unit}
+                      </p>
+                    </div>
+                    <div>
+                      <span className="text-[11px] text-[#94A3B8]">Category</span>
+                      <p className="truncate font-medium text-[#F1F5F9]">
+                        {INVENTORY_CATEGORY_LABELS[selectedModalInventoryItem.category] ||
+                          selectedModalInventoryItem.category ||
+                          '—'}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <label
+                    htmlFor="assistant-procurement-qty"
+                    className="mb-1.5 block text-xs font-medium text-[#F1F5F9]"
+                  >
+                    Quantity Requested
+                    {selectedModalInventoryItem?.unit
+                      ? ` (${selectedModalInventoryItem.unit})`
+                      : ''}{' '}
+                    <span className="text-[#F87171]">*</span>
+                  </label>
+                  <input
+                    id="assistant-procurement-qty"
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={procurementForm.quantityRequested}
+                    onChange={(e) =>
+                      handleProcurementFieldChange('quantityRequested', e.target.value)
+                    }
+                    disabled={isSubmittingProcurement}
+                    className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/85 px-3.5 py-2.5 text-sm text-[#F1F5F9] focus:border-[#22D3EE] focus:outline-none"
+                  />
+                  {procurementFormErrors.quantityRequested && (
+                    <p className="mt-1 text-xs text-[#FCA5A5]">
+                      {procurementFormErrors.quantityRequested}
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <label
+                      htmlFor="assistant-procurement-reason"
+                      className="text-xs font-medium text-[#F1F5F9]"
+                    >
+                      Procurement Reason <span className="text-[#F87171]">*</span>
+                    </label>
+                    <span className="font-mono-tech text-[11px] text-[#94A3B8]">
+                      {procurementForm.reason.trim().length}/1000
+                    </span>
+                  </div>
+                  <textarea
+                    id="assistant-procurement-reason"
+                    rows={4}
+                    value={procurementForm.reason}
+                    onChange={(e) => handleProcurementFieldChange('reason', e.target.value)}
+                    disabled={isSubmittingProcurement}
+                    placeholder="Explain why replenishment is needed (e.g., stock below threshold for upcoming semester labs)..."
+                    className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/85 px-3.5 py-2.5 text-sm text-[#F1F5F9] placeholder-[#94A3B8]/50 focus:border-[#22D3EE] focus:outline-none"
+                  />
+                  {procurementFormErrors.reason && (
+                    <p className="mt-1 text-xs text-[#FCA5A5]">{procurementFormErrors.reason}</p>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-end gap-3 border-t border-slate-800 pt-3">
+                  <button
+                    type="button"
+                    disabled={isSubmittingProcurement}
+                    onClick={() => setProcurementModalOpen(false)}
+                    className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-[#F1F5F9] hover:border-slate-600"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSubmittingProcurement}
+                    className="inline-flex items-center gap-2 rounded-xl bg-[#22D3EE] px-4 py-2 text-xs font-semibold text-[#080F1C] hover:bg-[#38BDF8] disabled:opacity-60"
+                  >
+                    {isSubmittingProcurement && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    Submit Procurement Request
+                  </button>
+                </div>
+              </form>
             </Motion.div>
           </Motion.div>
         )}

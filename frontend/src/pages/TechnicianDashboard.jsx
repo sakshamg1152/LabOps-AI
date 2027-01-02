@@ -16,6 +16,7 @@ import {
   AlertCircle,
   AlertTriangle,
   Archive,
+  Boxes,
   Building2,
   Calendar,
   CheckCircle2,
@@ -34,6 +35,7 @@ import {
   LogOut,
   MapPin,
   Menu,
+  PackagePlus,
   PauseCircle,
   Play,
   RefreshCw,
@@ -56,6 +58,11 @@ import {
   startMaintenanceTask,
   submitMaintenanceTask,
 } from '../services/maintenance.service';
+import { getInventoryItems } from '../services/inventory.service';
+import {
+  createSparePartRequest,
+  getSparePartRequests,
+} from '../services/sparePartRequest.service';
 import { formatRoleLabel } from '../utils/rolePaths';
 import { formatTimestampInTimezone } from '../utils/timezone';
 
@@ -69,7 +76,44 @@ const SIDEBAR_SECTIONS = [
   { id: 'active', label: 'Active Work', icon: Wrench },
   { id: 'review', label: 'Awaiting Review', icon: Clock },
   { id: 'history', label: 'Maintenance History', icon: History },
+  { id: 'spareParts', label: 'Spare-Part Requests', icon: Boxes },
 ];
+
+const SPARE_PART_STATUS_OPTIONS = [
+  { value: 'pending', label: 'Pending' },
+  { value: 'approved', label: 'Approved' },
+  { value: 'partially_issued', label: 'Partially Issued' },
+  { value: 'issued', label: 'Issued' },
+  { value: 'rejected', label: 'Rejected' },
+  { value: 'cancelled', label: 'Cancelled' },
+];
+
+const SPARE_PART_STATUS_BADGE_MAP = {
+  pending: {
+    label: 'Pending',
+    className: 'bg-[#F59E0B]/15 text-[#FBBF24] border-[#F59E0B]/40',
+  },
+  approved: {
+    label: 'Approved',
+    className: 'bg-[#22D3EE]/15 text-[#22D3EE] border-[#22D3EE]/40',
+  },
+  partially_issued: {
+    label: 'Partially Issued',
+    className: 'bg-[#8B5CF6]/15 text-[#A78BFA] border-[#8B5CF6]/40',
+  },
+  issued: {
+    label: 'Issued',
+    className: 'bg-[#22C55E]/15 text-[#4ADE80] border-[#22C55E]/40',
+  },
+  rejected: {
+    label: 'Rejected',
+    className: 'bg-[#EF4444]/15 text-[#F87171] border-[#EF4444]/40',
+  },
+  cancelled: {
+    label: 'Cancelled',
+    className: 'bg-slate-700/45 text-slate-300 border-slate-600/60',
+  },
+};
 
 const MAINTENANCE_STATUS_BADGE_MAP = {
   pending_assignment: {
@@ -528,6 +572,42 @@ export default function TechnicianDashboard() {
   const [submitApiError, setSubmitApiError] = useState('');
   const [isSubmittingReport, setIsSubmittingReport] = useState(false);
 
+  // Spare-Part Requests state
+  const [sparePartRequests, setSparePartRequests] = useState([]);
+  const [unfilteredSpareCounts, setUnfilteredSpareCounts] = useState(null);
+  const [isLoadingSpareParts, setIsLoadingSpareParts] = useState(false);
+  const [isRefreshingSpareParts, setIsRefreshingSpareParts] = useState(false);
+  const [sparePartsError, setSparePartsError] = useState('');
+  const [hasFetchedSpareParts, setHasFetchedSpareParts] = useState(false);
+  const sparePartsReqRef = useRef(0);
+  const [sparePartStatusFilter, setSparePartStatusFilter] = useState('all');
+  const [sparePartTaskFilter, setSparePartTaskFilter] = useState('all');
+  const [sparePartSearch, setSparePartSearch] = useState('');
+
+  // Task Detail modal spare-part requests
+  const [taskDetailSpareParts, setTaskDetailSpareParts] = useState([]);
+  const [isLoadingTaskDetailSpareParts, setIsLoadingTaskDetailSpareParts] = useState(false);
+  const [taskDetailSparePartsError, setTaskDetailSparePartsError] = useState('');
+  const taskDetailSpareReqRef = useRef(0);
+
+  // Inventory items for Request Spare Part modal
+  const [inventoryItems, setInventoryItems] = useState([]);
+  const [isLoadingInventoryItems, setIsLoadingInventoryItems] = useState(false);
+  const [inventoryItemsError, setInventoryItemsError] = useState('');
+
+  // Request Spare Part Modal
+  const [sparePartModalOpen, setSparePartModalOpen] = useState(false);
+  const [sparePartPreselectedTask, setSparePartPreselectedTask] = useState(null);
+  const [sparePartForm, setSparePartForm] = useState({
+    maintenanceTaskId: '',
+    inventoryItemId: '',
+    quantityRequested: '1',
+    reason: '',
+  });
+  const [sparePartFormErrors, setSparePartFormErrors] = useState({});
+  const [sparePartSubmitError, setSparePartSubmitError] = useState('');
+  const [isSubmittingSparePart, setIsSubmittingSparePart] = useState(false);
+
   const collegeTimezone = dashboardData?.timezone || '';
 
   const dismissToast = useCallback((id) => {
@@ -708,7 +788,7 @@ export default function TechnicianDashboard() {
 
   // Sync task list when switching to non-overview sections or changing filters
   useEffect(() => {
-    if (activeSection === 'overview') return;
+    if (activeSection === 'overview' || activeSection === 'spareParts') return;
 
     const filters = buildActiveBackendFilters();
     const isUnfiltered =
@@ -725,33 +805,297 @@ export default function TechnicianDashboard() {
     return () => clearTimeout(timer);
   }, [activeSection, buildActiveBackendFilters, fetchTasks]);
 
-  const openTaskDetailsModal = useCallback(async (taskId) => {
+  const computeSparePartSummary = useCallback((list) => {
+    const counts = {
+      total: list.length,
+      pending: 0,
+      approved: 0,
+      partially_issued: 0,
+      issued: 0,
+      rejected: 0,
+    };
+    list.forEach((reqItem) => {
+      if (Object.prototype.hasOwnProperty.call(counts, reqItem.status)) {
+        counts[reqItem.status] += 1;
+      }
+    });
+    return counts;
+  }, []);
+
+  const fetchSparePartRequestsList = useCallback(
+    async (filters, { isRefresh = false, alsoRefreshUnfiltered = false } = {}) => {
+      const reqVersion = ++sparePartsReqRef.current;
+
+      if (isRefresh) {
+        setIsRefreshingSpareParts(true);
+      } else {
+        setIsLoadingSpareParts(true);
+      }
+      setSparePartsError('');
+
+      const activeFilters = filters || {};
+      const isUnfiltered =
+        (!activeFilters.status || activeFilters.status === 'all') &&
+        (!activeFilters.maintenanceTaskId || activeFilters.maintenanceTaskId === 'all');
+
+      try {
+        const [filteredResp, unfilteredResp] = await Promise.all([
+          getSparePartRequests(activeFilters),
+          !isUnfiltered && alsoRefreshUnfiltered
+            ? getSparePartRequests()
+            : Promise.resolve(null),
+        ]);
+
+        if (reqVersion !== sparePartsReqRef.current) {
+          return { ok: false, stale: true };
+        }
+
+        const list = Array.isArray(filteredResp?.data) ? filteredResp.data : [];
+        setSparePartRequests(list);
+        setHasFetchedSpareParts(true);
+
+        if (isUnfiltered) {
+          setUnfilteredSpareCounts(computeSparePartSummary(list));
+        } else if (unfilteredResp) {
+          const allList = Array.isArray(unfilteredResp?.data) ? unfilteredResp.data : [];
+          setUnfilteredSpareCounts(computeSparePartSummary(allList));
+        }
+
+        return { ok: true, list };
+      } catch (err) {
+        if (reqVersion !== sparePartsReqRef.current) {
+          return { ok: false, stale: true };
+        }
+        const msg = extractErrorMessage(err, 'Failed to load spare-part requests.');
+        setSparePartsError(msg);
+        if (isRefresh) {
+          addToast('error', 'Refresh Failed', msg);
+        }
+        return { ok: false, message: msg };
+      } finally {
+        if (reqVersion === sparePartsReqRef.current) {
+          setIsLoadingSpareParts(false);
+          setIsRefreshingSpareParts(false);
+        }
+      }
+    },
+    [addToast, computeSparePartSummary]
+  );
+
+  const fetchTaskDetailSpareParts = useCallback(async (taskId) => {
     if (!taskId) return;
-    const reqVersion = ++detailReqRef.current;
-    setDetailTaskId(taskId);
-    setDetailTaskData(null);
-    setDetailError('');
-    setIsLoadingDetail(true);
+    const reqVersion = ++taskDetailSpareReqRef.current;
+    setIsLoadingTaskDetailSpareParts(true);
+    setTaskDetailSparePartsError('');
 
     try {
-      const responseBody = await getMyMaintenanceTaskDetails(taskId);
-      if (reqVersion !== detailReqRef.current) return;
-      setDetailTaskData(responseBody?.data || null);
+      const responseBody = await getSparePartRequests({ maintenanceTaskId: taskId });
+      if (reqVersion !== taskDetailSpareReqRef.current) return;
+      setTaskDetailSpareParts(Array.isArray(responseBody?.data) ? responseBody.data : []);
     } catch (err) {
-      if (reqVersion !== detailReqRef.current) return;
-      setDetailError(extractErrorMessage(err, 'Unable to load maintenance task details.'));
+      if (reqVersion !== taskDetailSpareReqRef.current) return;
+      setTaskDetailSparePartsError(
+        extractErrorMessage(err, 'Failed to load spare-part requests for this task.')
+      );
     } finally {
-      if (reqVersion === detailReqRef.current) {
-        setIsLoadingDetail(false);
+      if (reqVersion === taskDetailSpareReqRef.current) {
+        setIsLoadingTaskDetailSpareParts(false);
       }
     }
   }, []);
 
+  const fetchActiveInventoryItems = useCallback(async () => {
+    setIsLoadingInventoryItems(true);
+    setInventoryItemsError('');
+
+    try {
+      const responseBody = await getInventoryItems({ isActive: true });
+      const list = Array.isArray(responseBody?.data) ? responseBody.data : [];
+      setInventoryItems(list);
+      return { ok: true, list };
+    } catch (err) {
+      const msg = extractErrorMessage(err, 'Failed to load inventory items.');
+      setInventoryItemsError(msg);
+      return { ok: false, message: msg };
+    } finally {
+      setIsLoadingInventoryItems(false);
+    }
+  }, []);
+
+  // Sync Spare-Part Requests view whenever section or filters change
+  useEffect(() => {
+    if (activeSection !== 'spareParts') return;
+
+    const timer = setTimeout(() => {
+      fetchSparePartRequestsList(
+        {
+          status: sparePartStatusFilter,
+          maintenanceTaskId: sparePartTaskFilter,
+        },
+        { alsoRefreshUnfiltered: unfilteredSpareCounts === null }
+      );
+      if (filterCatalogTasks.length === 0) {
+        fetchTasks({}, { storeCatalogSnapshot: true });
+      }
+    }, 0);
+
+    return () => clearTimeout(timer);
+  }, [
+    activeSection,
+    fetchSparePartRequestsList,
+    fetchTasks,
+    filterCatalogTasks.length,
+    sparePartStatusFilter,
+    sparePartTaskFilter,
+    unfilteredSpareCounts,
+  ]);
+
+  const openTaskDetailsModal = useCallback(
+    async (taskId) => {
+      if (!taskId) return;
+      const reqVersion = ++detailReqRef.current;
+      setDetailTaskId(taskId);
+      setDetailTaskData(null);
+      setDetailError('');
+      setIsLoadingDetail(true);
+      setTaskDetailSpareParts([]);
+      setTaskDetailSparePartsError('');
+
+      fetchTaskDetailSpareParts(taskId);
+
+      try {
+        const responseBody = await getMyMaintenanceTaskDetails(taskId);
+        if (reqVersion !== detailReqRef.current) return;
+        setDetailTaskData(responseBody?.data || null);
+      } catch (err) {
+        if (reqVersion !== detailReqRef.current) return;
+        setDetailError(extractErrorMessage(err, 'Unable to load maintenance task details.'));
+      } finally {
+        if (reqVersion === detailReqRef.current) {
+          setIsLoadingDetail(false);
+        }
+      }
+    },
+    [fetchTaskDetailSpareParts]
+  );
+
+  const openSparePartRequestModal = useCallback(
+    (task = null) => {
+      const targetTaskId = task?._id || '';
+      setSparePartPreselectedTask(task);
+      setSparePartForm({
+        maintenanceTaskId: targetTaskId,
+        inventoryItemId: '',
+        quantityRequested: '1',
+        reason: '',
+      });
+      setSparePartFormErrors({});
+      setSparePartSubmitError('');
+      setSparePartModalOpen(true);
+      fetchActiveInventoryItems();
+      if (!task && filterCatalogTasks.length === 0) {
+        fetchTasks({}, { storeCatalogSnapshot: true });
+      }
+    },
+    [fetchActiveInventoryItems, fetchTasks, filterCatalogTasks.length]
+  );
+
+  const handleSparePartFieldChange = (field, value) => {
+    setSparePartForm((prev) => ({ ...prev, [field]: value }));
+    if (sparePartFormErrors[field]) {
+      setSparePartFormErrors((prev) => {
+        const next = { ...prev };
+        delete next[field];
+        return next;
+      });
+    }
+    if (sparePartSubmitError) {
+      setSparePartSubmitError('');
+    }
+  };
+
+  const handleSubmitSparePartRequest = async (e) => {
+    e.preventDefault();
+    if (isSubmittingSparePart) return;
+
+    const errors = {};
+    const taskId = sparePartForm.maintenanceTaskId;
+    const itemId = sparePartForm.inventoryItemId;
+    const qtyNum = Number(sparePartForm.quantityRequested);
+    const trimmedReason = sparePartForm.reason.trim();
+
+    if (!taskId) {
+      errors.maintenanceTaskId = 'Please select an active maintenance task.';
+    }
+    if (!itemId) {
+      errors.inventoryItemId = 'Please select an inventory item.';
+    }
+    if (!Number.isInteger(qtyNum) || qtyNum < 1) {
+      errors.quantityRequested = 'Requested quantity must be a positive whole number (at least 1).';
+    }
+    if (!trimmedReason || trimmedReason.length < 5 || trimmedReason.length > 500) {
+      errors.reason = 'Reason must contain between 5 and 500 characters.';
+    }
+
+    if (Object.keys(errors).length > 0) {
+      setSparePartFormErrors(errors);
+      return;
+    }
+
+    setIsSubmittingSparePart(true);
+    setSparePartSubmitError('');
+
+    try {
+      const responseBody = await createSparePartRequest({
+        maintenanceTaskId: taskId,
+        inventoryItemId: itemId,
+        quantityRequested: qtyNum,
+        reason: trimmedReason,
+      });
+
+      setSparePartModalOpen(false);
+      addToast(
+        'success',
+        'Spare-Part Request Submitted',
+        responseBody?.message || 'Your spare-part request has been sent for administrator review.'
+      );
+
+      if (detailTaskId === taskId) {
+        fetchTaskDetailSpareParts(taskId);
+      }
+      if (activeSection === 'spareParts' || hasFetchedSpareParts) {
+        fetchSparePartRequestsList(
+          {
+            status: sparePartStatusFilter,
+            maintenanceTaskId: sparePartTaskFilter,
+          },
+          { isRefresh: true, alsoRefreshUnfiltered: true }
+        );
+      }
+    } catch (err) {
+      const msg = extractErrorMessage(err, 'Unable to submit spare-part request.');
+      setSparePartSubmitError(msg);
+    } finally {
+      setIsSubmittingSparePart(false);
+    }
+  };
+
   const refreshAfterMutation = useCallback(
     async (updatedTaskId = null) => {
       const jobs = [fetchTechnicianDashboard({ isRefresh: true })];
-      if (activeSection !== 'overview') {
+      if (activeSection !== 'overview' && activeSection !== 'spareParts') {
         jobs.push(fetchTasks(buildActiveBackendFilters(), { isRefresh: true }));
+      }
+      if (activeSection === 'spareParts' || hasFetchedSpareParts) {
+        jobs.push(
+          fetchSparePartRequestsList(
+            {
+              status: sparePartStatusFilter,
+              maintenanceTaskId: sparePartTaskFilter,
+            },
+            { isRefresh: true, alsoRefreshUnfiltered: true }
+          )
+        );
       }
       if (updatedTaskId && detailTaskId === updatedTaskId) {
         jobs.push(openTaskDetailsModal(updatedTaskId));
@@ -762,9 +1106,13 @@ export default function TechnicianDashboard() {
       activeSection,
       buildActiveBackendFilters,
       detailTaskId,
+      fetchSparePartRequestsList,
       fetchTasks,
       fetchTechnicianDashboard,
+      hasFetchedSpareParts,
       openTaskDetailsModal,
+      sparePartStatusFilter,
+      sparePartTaskFilter,
     ]
   );
 
@@ -1158,6 +1506,48 @@ export default function TechnicianDashboard() {
   const activeSectionMeta =
     SIDEBAR_SECTIONS.find((item) => item.id === activeSection) || SIDEBAR_SECTIONS[0];
 
+  const eligibleTasksForSpareParts = useMemo(
+    () =>
+      filterCatalogTasks.filter(
+        (task) => task.status === 'in_progress' || task.status === 'blocked'
+      ),
+    [filterCatalogTasks]
+  );
+
+  const filteredSparePartRequests = useMemo(() => {
+    const query = sparePartSearch.trim().toLowerCase();
+    if (!query) return sparePartRequests;
+    return sparePartRequests.filter((req) => {
+      const item = req.inventoryItemId && typeof req.inventoryItemId === 'object' ? req.inventoryItemId : null;
+      const task =
+        req.maintenanceTaskId && typeof req.maintenanceTaskId === 'object'
+          ? req.maintenanceTaskId
+          : null;
+      return (
+        String(item?.name || '').toLowerCase().includes(query) ||
+        String(item?.sku || '').toLowerCase().includes(query) ||
+        String(task?.title || '').toLowerCase().includes(query) ||
+        String(req.reason || '').toLowerCase().includes(query)
+      );
+    });
+  }, [sparePartRequests, sparePartSearch]);
+
+  const sparePartSummaryCounts = useMemo(() => {
+    if (unfilteredSpareCounts) return unfilteredSpareCounts;
+    return computeSparePartSummary(sparePartRequests);
+  }, [computeSparePartSummary, sparePartRequests, unfilteredSpareCounts]);
+
+  const hasSparePartFilters =
+    sparePartStatusFilter !== 'all' ||
+    sparePartTaskFilter !== 'all' ||
+    sparePartSearch.trim() !== '';
+
+  const clearSparePartFilters = () => {
+    setSparePartStatusFilter('all');
+    setSparePartTaskFilter('all');
+    setSparePartSearch('');
+  };
+
   /* ------------------------------------------------------------------------ */
   /* Reusable Task Card Actions Renderer                                      */
   /* ------------------------------------------------------------------------ */
@@ -1196,6 +1586,14 @@ export default function TechnicianDashboard() {
           <>
             <button
               type="button"
+              onClick={() => openSparePartRequestModal(task)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#8B5CF6]/45 bg-[#8B5CF6]/15 px-3 py-1.5 text-xs font-semibold text-[#C4B5FD] hover:bg-[#8B5CF6]/25"
+            >
+              <PackagePlus className="h-3.5 w-3.5" />
+              Request Spare Part
+            </button>
+            <button
+              type="button"
               onClick={() => openBlockModal(task)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#F59E0B]/45 bg-[#F59E0B]/15 px-3 py-1.5 text-xs font-semibold text-[#FBBF24] hover:bg-[#F59E0B]/25"
             >
@@ -1214,14 +1612,24 @@ export default function TechnicianDashboard() {
         )}
 
         {task.status === 'blocked' && (
-          <button
-            type="button"
-            onClick={() => openResumeConfirm(task)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#14B8A6] px-3 py-1.5 text-xs font-semibold text-[#080F1C] hover:bg-[#2DD4BF]"
-          >
-            <Play className="h-3.5 w-3.5" />
-            Resume Maintenance
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={() => openSparePartRequestModal(task)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#8B5CF6]/45 bg-[#8B5CF6]/15 px-3 py-1.5 text-xs font-semibold text-[#C4B5FD] hover:bg-[#8B5CF6]/25"
+            >
+              <PackagePlus className="h-3.5 w-3.5" />
+              Request Spare Part
+            </button>
+            <button
+              type="button"
+              onClick={() => openResumeConfirm(task)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#14B8A6] px-3 py-1.5 text-xs font-semibold text-[#080F1C] hover:bg-[#2DD4BF]"
+            >
+              <Play className="h-3.5 w-3.5" />
+              Resume Maintenance
+            </button>
+          </>
         )}
       </div>
     );
@@ -1344,6 +1752,25 @@ export default function TechnicianDashboard() {
       </div>
     </div>
   );
+
+  const eq = detailTaskData ? getTaskEquipmentInfo(detailTaskData) : null;
+  const lab = detailTaskData ? getTaskLabInfo(detailTaskData) : null;
+  const statusBadge = detailTaskData
+    ? MAINTENANCE_STATUS_BADGE_MAP[detailTaskData.status] ||
+      MAINTENANCE_STATUS_BADGE_MAP.pending_assignment
+    : null;
+  const prioBadge = detailTaskData
+    ? PRIORITY_BADGE_MAP[detailTaskData.priority] || PRIORITY_BADGE_MAP.medium
+    : null;
+  const eqStatusBadge = eq ? EQUIPMENT_STATUS_BADGE_MAP[eq.status] : null;
+  const specs = eq ? extractSpecificationEntries(eq.specifications) : [];
+  const faultReports =
+    detailTaskData && Array.isArray(detailTaskData.faultReportIds)
+      ? detailTaskData.faultReportIds.filter((f) => f && typeof f === 'object')
+      : [];
+  const createdByName = detailTaskData ? getActorDisplayName(detailTaskData.createdBy) : '';
+  const assignedByName = detailTaskData ? getActorDisplayName(detailTaskData.assignedBy) : '';
+  const reviewedByName = detailTaskData ? getActorDisplayName(detailTaskData.reviewedBy) : '';
 
   /* ------------------------------------------------------------------------ */
   /* Render                                                                   */
@@ -2039,6 +2466,375 @@ export default function TechnicianDashboard() {
                   </>
                 ) : null}
               </Motion.div>
+            ) : activeSection === 'spareParts' ? (
+              /* ============================================================ */
+              /* SECTION 6: SPARE-PART REQUESTS                               */
+              /* ============================================================ */
+              <Motion.div
+                key="spareParts"
+                initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={prefersReducedMotion ? undefined : { opacity: 0, y: -12 }}
+                transition={{ duration: prefersReducedMotion ? 0 : 0.25 }}
+                className="space-y-6"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h1 className="font-display text-2xl font-bold text-[#F1F5F9]">
+                      Spare-Part Requests
+                    </h1>
+                    <p className="text-sm text-[#94A3B8]">
+                      Request inventory spare parts for your active maintenance tasks and track
+                      approval and issuance status.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        fetchSparePartRequestsList(
+                          {
+                            status: sparePartStatusFilter,
+                            maintenanceTaskId: sparePartTaskFilter,
+                          },
+                          {
+                            isRefresh: true,
+                            alsoRefreshUnfiltered: true,
+                          }
+                        )
+                      }
+                      disabled={isLoadingSpareParts || isRefreshingSpareParts}
+                      className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-[#111C2E] px-3.5 py-2 text-xs font-medium text-[#F1F5F9] hover:border-[#22D3EE]/50 hover:text-[#22D3EE] disabled:opacity-60"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${isRefreshingSpareParts ? 'animate-spin' : ''}`}
+                      />
+                      Refresh
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openSparePartRequestModal(null)}
+                      className="inline-flex items-center gap-2 rounded-xl bg-[#22D3EE] px-4 py-2 text-xs font-semibold text-[#080F1C] hover:bg-[#38BDF8]"
+                    >
+                      <PackagePlus className="h-3.5 w-3.5" />
+                      Request Spare Part
+                    </button>
+                  </div>
+                </div>
+
+                {/* Summary Strip */}
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                  {[
+                    {
+                      key: 'total',
+                      label: 'Total Requests',
+                      value: sparePartSummaryCounts.total,
+                      color: '#22D3EE',
+                    },
+                    {
+                      key: 'pending',
+                      label: 'Pending',
+                      value: sparePartSummaryCounts.pending,
+                      color: '#F59E0B',
+                    },
+                    {
+                      key: 'approved',
+                      label: 'Approved',
+                      value: sparePartSummaryCounts.approved,
+                      color: '#38BDF8',
+                    },
+                    {
+                      key: 'partially_issued',
+                      label: 'Partially Issued',
+                      value: sparePartSummaryCounts.partially_issued,
+                      color: '#8B5CF6',
+                    },
+                    {
+                      key: 'issued',
+                      label: 'Issued',
+                      value: sparePartSummaryCounts.issued,
+                      color: '#22C55E',
+                    },
+                    {
+                      key: 'rejected',
+                      label: 'Rejected',
+                      value: sparePartSummaryCounts.rejected,
+                      color: '#EF4444',
+                    },
+                  ].map((stat) => (
+                    <div
+                      key={stat.key}
+                      className="rounded-2xl border border-slate-800 bg-[#111C2E]/90 p-4"
+                    >
+                      <p className="text-[11px] font-medium text-[#94A3B8]">{stat.label}</p>
+                      <p
+                        className="mt-1.5 font-display text-2xl font-bold"
+                        style={{ color: stat.color }}
+                      >
+                        <AnimatedNumber value={stat.value} />
+                      </p>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Filters Toolbar */}
+                <div className="rounded-2xl border border-slate-800 bg-[#111C2E]/90 p-4 space-y-3">
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
+                    <div className="relative md:col-span-5">
+                      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
+                      <input
+                        type="text"
+                        value={sparePartSearch}
+                        onChange={(e) => setSparePartSearch(e.target.value)}
+                        placeholder="Search by item name, SKU, task title, or reason..."
+                        aria-label="Search spare-part requests"
+                        className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/80 py-2 pl-9 pr-3 text-xs text-[#F1F5F9] placeholder-[#94A3B8]/55 focus:border-[#22D3EE] focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="md:col-span-3">
+                      <select
+                        aria-label="Filter by request status"
+                        value={sparePartStatusFilter}
+                        onChange={(e) => setSparePartStatusFilter(e.target.value)}
+                        className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/80 px-3 py-2 text-xs text-[#F1F5F9] focus:border-[#22D3EE] focus:outline-none"
+                      >
+                        <option value="all">All Statuses</option>
+                        {SPARE_PART_STATUS_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="md:col-span-3">
+                      <select
+                        aria-label="Filter by maintenance task"
+                        value={sparePartTaskFilter}
+                        onChange={(e) => setSparePartTaskFilter(e.target.value)}
+                        className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/80 px-3 py-2 text-xs text-[#F1F5F9] focus:border-[#22D3EE] focus:outline-none"
+                      >
+                        <option value="all">All Maintenance Tasks</option>
+                        {filterCatalogTasks.map((t) => (
+                          <option key={t._id} value={t._id}>
+                            {t.title}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="flex items-center justify-end md:col-span-1">
+                      {hasSparePartFilters && (
+                        <button
+                          type="button"
+                          onClick={clearSparePartFilters}
+                          className="inline-flex items-center gap-1 rounded-xl border border-slate-700 px-3 py-2 text-xs text-[#94A3B8] hover:border-[#22D3EE]/50 hover:text-[#22D3EE]"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="text-xs text-[#94A3B8]">
+                    Showing{' '}
+                    <strong className="text-[#F1F5F9]">
+                      {filteredSparePartRequests.length}
+                    </strong>{' '}
+                    {filteredSparePartRequests.length === 1 ? 'request' : 'requests'}
+                  </div>
+                </div>
+
+                {sparePartsError && !isLoadingSpareParts && (
+                  <div className="flex items-start gap-2 rounded-xl border border-[#EF4444]/40 bg-[#EF4444]/10 p-3 text-xs text-[#F87171]">
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>{sparePartsError}</span>
+                  </div>
+                )}
+
+                {isLoadingSpareParts && !hasFetchedSpareParts ? (
+                  <TasksSkeleton />
+                ) : isLoadingSpareParts || isRefreshingSpareParts ? (
+                  <TasksSkeleton />
+                ) : filteredSparePartRequests.length === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-slate-800 bg-[#111C2E]/70 p-12 text-center">
+                    <Boxes className="mx-auto h-10 w-10 text-[#94A3B8]/60" />
+                    <h2 className="mt-3 font-display text-base font-semibold text-[#F1F5F9]">
+                      No Spare-Part Requests Found
+                    </h2>
+                    <p className="mx-auto mt-1 max-w-md text-xs text-[#94A3B8]">
+                      {hasSparePartFilters
+                        ? 'No spare-part requests match your active filters.'
+                        : 'Submit a spare-part request from any in-progress or blocked maintenance task.'}
+                    </p>
+                    <div className="mt-4">
+                      {hasSparePartFilters ? (
+                        <button
+                          type="button"
+                          onClick={clearSparePartFilters}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-[#F1F5F9]"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          Reset Filters
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => openSparePartRequestModal(null)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#22D3EE] px-4 py-2 text-xs font-semibold text-[#080F1C]"
+                        >
+                          <PackagePlus className="h-3.5 w-3.5" />
+                          Request Spare Part
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {filteredSparePartRequests.map((req) => {
+                      const item =
+                        req.inventoryItemId && typeof req.inventoryItemId === 'object'
+                          ? req.inventoryItemId
+                          : null;
+                      const task =
+                        req.maintenanceTaskId && typeof req.maintenanceTaskId === 'object'
+                          ? req.maintenanceTaskId
+                          : null;
+                      const statusBadge = SPARE_PART_STATUS_BADGE_MAP[req.status] || {
+                        label: req.status || 'Unknown',
+                        className: 'bg-slate-700/45 text-slate-300 border-slate-600/60',
+                      };
+                      const unitLabel = item?.unit ? ` ${item.unit}` : '';
+                      const hasApprovedQty =
+                        typeof req.quantityApproved === 'number' &&
+                        (req.status !== 'pending' || req.quantityApproved > 0);
+                      const hasIssuedQty =
+                        typeof req.quantityIssued === 'number' &&
+                        (req.quantityIssued > 0 ||
+                          req.status === 'issued' ||
+                          req.status === 'partially_issued');
+
+                      return (
+                        <div
+                          key={req._id}
+                          className="rounded-2xl border border-slate-800 bg-[#111C2E]/90 p-5 space-y-3 transition-colors hover:border-slate-700"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <h2 className="font-display text-base font-bold text-[#F1F5F9]">
+                                  {item?.name || 'Inventory Item'}
+                                </h2>
+                                {item?.sku && (
+                                  <span className="font-mono-tech text-xs text-[#22D3EE]">
+                                    {item.sku}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs text-[#94A3B8]">
+                                Task:{' '}
+                                <span className="font-medium text-[#F1F5F9]">
+                                  {task?.title || 'Maintenance Task'}
+                                </span>
+                              </p>
+                            </div>
+
+                            <span
+                              className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${statusBadge.className}`}
+                            >
+                              {statusBadge.label}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-4 rounded-xl border border-slate-800/80 bg-[#080F1C]/75 px-3.5 py-2.5 text-xs">
+                            <span className="text-[#94A3B8]">
+                              Requested:{' '}
+                              <strong className="font-mono-tech text-[#F1F5F9]">
+                                {req.quantityRequested}
+                                {unitLabel}
+                              </strong>
+                            </span>
+
+                            {hasApprovedQty && (
+                              <span className="text-[#94A3B8]">
+                                Approved:{' '}
+                                <strong className="font-mono-tech text-[#22D3EE]">
+                                  {req.quantityApproved}
+                                  {unitLabel}
+                                </strong>
+                              </span>
+                            )}
+
+                            {hasIssuedQty && (
+                              <span className="text-[#94A3B8]">
+                                Issued:{' '}
+                                <strong className="font-mono-tech text-[#4ADE80]">
+                                  {req.quantityIssued}
+                                  {unitLabel}
+                                </strong>
+                              </span>
+                            )}
+
+                            {typeof item?.quantity === 'number' && (
+                              <span className="ml-auto font-mono-tech text-[11px] text-[#94A3B8]">
+                                Current Stock: {item.quantity}
+                                {unitLabel}
+                              </span>
+                            )}
+                          </div>
+
+                          <p className="text-xs leading-relaxed text-[#94A3B8]">
+                            <span className="font-semibold text-[#F1F5F9]">Reason: </span>
+                            {req.reason}
+                          </p>
+
+                          {req.reviewNotes && (
+                            <div className="rounded-xl border border-slate-800 bg-[#080F1C]/75 p-3 text-xs text-[#94A3B8]">
+                              <strong className="text-[#F1F5F9]">Admin Review Notes: </strong>
+                              {req.reviewNotes}
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-3 text-[11px] text-[#94A3B8]">
+                            <div className="flex flex-wrap gap-3 font-mono-tech">
+                              <span>
+                                Requested:{' '}
+                                {formatTimestampInTimezone(req.createdAt, collegeTimezone)}
+                              </span>
+                              {req.reviewedAt && (
+                                <span>
+                                  Reviewed:{' '}
+                                  {formatTimestampInTimezone(req.reviewedAt, collegeTimezone)}
+                                </span>
+                              )}
+                              {req.issuedAt && (
+                                <span className="text-[#4ADE80]">
+                                  Issued:{' '}
+                                  {formatTimestampInTimezone(req.issuedAt, collegeTimezone)}
+                                </span>
+                              )}
+                            </div>
+
+                            {task?._id && (
+                              <button
+                                type="button"
+                                onClick={() => openTaskDetailsModal(task._id)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#111C2E] px-2.5 py-1 text-xs font-medium text-[#22D3EE] hover:border-[#22D3EE]/50"
+                              >
+                                <Eye className="h-3.5 w-3.5" />
+                                View Task
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </Motion.div>
             ) : (
               /* ============================================================ */
               /* SECTIONS 2-5: TASKS / ACTIVE WORK / REVIEW / HISTORY         */
@@ -2469,25 +3265,7 @@ export default function TechnicianDashboard() {
                     Retry
                   </button>
                 </div>
-              ) : detailTaskData ? (
-                (() => {
-                  const eq = getTaskEquipmentInfo(detailTaskData);
-                  const lab = getTaskLabInfo(detailTaskData);
-                  const statusBadge =
-                    MAINTENANCE_STATUS_BADGE_MAP[detailTaskData.status] ||
-                    MAINTENANCE_STATUS_BADGE_MAP.pending_assignment;
-                  const prioBadge =
-                    PRIORITY_BADGE_MAP[detailTaskData.priority] || PRIORITY_BADGE_MAP.medium;
-                  const eqStatusBadge = EQUIPMENT_STATUS_BADGE_MAP[eq.status];
-                  const specs = extractSpecificationEntries(eq.specifications);
-                  const faultReports = Array.isArray(detailTaskData.faultReportIds)
-                    ? detailTaskData.faultReportIds.filter((f) => f && typeof f === 'object')
-                    : [];
-                  const createdByName = getActorDisplayName(detailTaskData.createdBy);
-                  const assignedByName = getActorDisplayName(detailTaskData.assignedBy);
-                  const reviewedByName = getActorDisplayName(detailTaskData.reviewedBy);
-
-                  return (
+              ) : detailTaskData && eq && lab && statusBadge && prioBadge ? (
                     <>
                       <div className="flex flex-wrap items-center gap-2">
                         <span
@@ -2770,6 +3548,125 @@ export default function TechnicianDashboard() {
                         </div>
                       </div>
 
+                      {/* Spare-Part Requests for This Task */}
+                      <div className="rounded-xl border border-slate-800 bg-[#080F1C]/80 p-4 text-xs space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-mono-tech text-[10px] uppercase tracking-wider text-[#94A3B8]">
+                            Spare-Part Requests ({taskDetailSpareParts.length})
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => fetchTaskDetailSpareParts(detailTaskData._id)}
+                              disabled={isLoadingTaskDetailSpareParts}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] text-[#94A3B8] hover:border-[#22D3EE]/50 hover:text-[#22D3EE]"
+                            >
+                              <RefreshCw
+                                className={`h-3 w-3 ${
+                                  isLoadingTaskDetailSpareParts ? 'animate-spin' : ''
+                                }`}
+                              />
+                              Refresh
+                            </button>
+                            {(detailTaskData.status === 'in_progress' ||
+                              detailTaskData.status === 'blocked') && (
+                              <button
+                                type="button"
+                                onClick={() => openSparePartRequestModal(detailTaskData)}
+                                className="inline-flex items-center gap-1 rounded-lg bg-[#8B5CF6] px-2.5 py-1 text-[11px] font-semibold text-[#F1F5F9] hover:bg-[#7C3AED]"
+                              >
+                                <PackagePlus className="h-3 w-3" />
+                                Request Spare Part
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {taskDetailSparePartsError ? (
+                          <div className="rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 p-2.5 text-[#FCA5A5]">
+                            {taskDetailSparePartsError}
+                          </div>
+                        ) : isLoadingTaskDetailSpareParts ? (
+                          <div className="flex items-center gap-2 py-2 text-[#94A3B8]">
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-[#22D3EE]" />
+                            Loading spare-part requests...
+                          </div>
+                        ) : taskDetailSpareParts.length === 0 ? (
+                          <p className="text-[#94A3B8]">
+                            No spare-part requests submitted for this task yet.
+                          </p>
+                        ) : (
+                          <div className="space-y-2">
+                            {taskDetailSpareParts.map((req) => {
+                              const item =
+                                req.inventoryItemId && typeof req.inventoryItemId === 'object'
+                                  ? req.inventoryItemId
+                                  : null;
+                              const reqStatus = SPARE_PART_STATUS_BADGE_MAP[req.status] || {
+                                label: req.status || 'Unknown',
+                                className: 'bg-slate-700/45 text-slate-300 border-slate-600/60',
+                              };
+                              const unitLabel = item?.unit ? ` ${item.unit}` : '';
+                              return (
+                                <div
+                                  key={req._id}
+                                  className="rounded-lg border border-slate-800 bg-[#111C2E]/70 p-3 space-y-1.5"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="font-semibold text-[#F1F5F9]">
+                                      {item?.name || 'Inventory Item'}
+                                      {item?.sku ? ` (${item.sku})` : ''}
+                                    </span>
+                                    <span
+                                      className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${reqStatus.className}`}
+                                    >
+                                      {reqStatus.label}
+                                    </span>
+                                  </div>
+                                  <div className="flex flex-wrap gap-3 text-[11px] text-[#94A3B8]">
+                                    <span>
+                                      Requested:{' '}
+                                      <strong className="text-[#F1F5F9]">
+                                        {req.quantityRequested}
+                                        {unitLabel}
+                                      </strong>
+                                    </span>
+                                    {typeof req.quantityApproved === 'number' &&
+                                      (req.status !== 'pending' || req.quantityApproved > 0) && (
+                                        <span>
+                                          Approved:{' '}
+                                          <strong className="text-[#22D3EE]">
+                                            {req.quantityApproved}
+                                            {unitLabel}
+                                          </strong>
+                                        </span>
+                                      )}
+                                    {typeof req.quantityIssued === 'number' &&
+                                      (req.quantityIssued > 0 ||
+                                        req.status === 'issued' ||
+                                        req.status === 'partially_issued') && (
+                                        <span>
+                                          Issued:{' '}
+                                          <strong className="text-[#4ADE80]">
+                                            {req.quantityIssued}
+                                            {unitLabel}
+                                          </strong>
+                                        </span>
+                                      )}
+                                  </div>
+                                  <p className="text-[#94A3B8]">{req.reason}</p>
+                                  {req.reviewNotes && (
+                                    <p className="text-[11px] text-[#FDE68A]">
+                                      Review notes: {req.reviewNotes}
+                                    </p>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
                       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-3">
                         <div className="flex flex-wrap gap-2">
                           {detailTaskData.status === 'assigned' && (
@@ -2784,6 +3681,14 @@ export default function TechnicianDashboard() {
                           )}
                           {detailTaskData.status === 'in_progress' && (
                             <>
+                              <button
+                                type="button"
+                                onClick={() => openSparePartRequestModal(detailTaskData)}
+                                className="inline-flex items-center gap-1.5 rounded-xl border border-[#8B5CF6]/45 bg-[#8B5CF6]/15 px-3.5 py-2 text-xs font-semibold text-[#C4B5FD]"
+                              >
+                                <PackagePlus className="h-3.5 w-3.5" />
+                                Request Spare Part
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => openBlockModal(detailTaskData)}
@@ -2803,14 +3708,24 @@ export default function TechnicianDashboard() {
                             </>
                           )}
                           {detailTaskData.status === 'blocked' && (
-                            <button
-                              type="button"
-                              onClick={() => openResumeConfirm(detailTaskData)}
-                              className="inline-flex items-center gap-1.5 rounded-xl bg-[#14B8A6] px-4 py-2 text-xs font-semibold text-[#080F1C]"
-                            >
-                              <Play className="h-3.5 w-3.5" />
-                              Resume Maintenance
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openSparePartRequestModal(detailTaskData)}
+                                className="inline-flex items-center gap-1.5 rounded-xl border border-[#8B5CF6]/45 bg-[#8B5CF6]/15 px-3.5 py-2 text-xs font-semibold text-[#C4B5FD]"
+                              >
+                                <PackagePlus className="h-3.5 w-3.5" />
+                                Request Spare Part
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openResumeConfirm(detailTaskData)}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-[#14B8A6] px-4 py-2 text-xs font-semibold text-[#080F1C]"
+                              >
+                                <Play className="h-3.5 w-3.5" />
+                                Resume Maintenance
+                              </button>
+                            </>
                           )}
                         </div>
                         <button
@@ -2822,8 +3737,6 @@ export default function TechnicianDashboard() {
                         </button>
                       </div>
                     </>
-                  );
-                })()
               ) : null}
             </Motion.div>
           </Motion.div>
@@ -3319,6 +4232,279 @@ export default function TechnicianDashboard() {
                   >
                     {isSubmittingReport && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                     {isSubmittingReport ? 'Submitting...' : 'Submit Report'}
+                  </button>
+                </div>
+              </form>
+            </Motion.div>
+          </Motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ==================================================================== */}
+      {/* Request Spare Part Modal                                             */}
+      {/* ==================================================================== */}
+      <AnimatePresence>
+        {sparePartModalOpen && (
+          <Motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => !isSubmittingSparePart && setSparePartModalOpen(false)}
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-[#080F1C]/85 p-4 backdrop-blur-sm overflow-y-auto"
+          >
+            <Motion.div
+              initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.96, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={prefersReducedMotion ? undefined : { opacity: 0, scale: 0.96, y: 12 }}
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="tech-request-spare-part-title"
+              className="my-auto w-full max-w-lg rounded-2xl border border-[#8B5CF6]/45 bg-[#111C2E] p-6 shadow-2xl"
+            >
+              <form onSubmit={handleSubmitSparePartRequest} className="space-y-4">
+                <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-4">
+                  <div className="flex items-center gap-3">
+                    <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#8B5CF6]/40 bg-[#8B5CF6]/15 text-[#A78BFA]">
+                      <PackagePlus className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <h2
+                        id="tech-request-spare-part-title"
+                        className="font-display text-lg font-bold text-[#F1F5F9]"
+                      >
+                        Request Spare Part
+                      </h2>
+                      <p className="text-xs text-[#94A3B8]">
+                        Submit an inventory part request for active maintenance work
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isSubmittingSparePart}
+                    onClick={() => setSparePartModalOpen(false)}
+                    aria-label="Close spare-part request dialog"
+                    className="rounded-lg p-1.5 text-[#94A3B8] hover:text-[#F1F5F9]"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                {sparePartSubmitError && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-xl border border-[#EF4444]/40 bg-[#EF4444]/10 p-3 text-xs text-[#F87171]"
+                  >
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>{sparePartSubmitError}</span>
+                  </div>
+                )}
+
+                {/* Maintenance Task Context or Selector */}
+                {sparePartPreselectedTask ? (
+                  <div className="rounded-xl border border-slate-800 bg-[#080F1C]/80 p-3.5 text-xs space-y-1">
+                    <span className="text-[#94A3B8]">Maintenance Task</span>
+                    <p className="font-semibold text-[#F1F5F9]">
+                      {sparePartPreselectedTask.title}
+                    </p>
+                    <p className="text-[11px] text-[#22D3EE]">
+                      {getTaskEquipmentInfo(sparePartPreselectedTask).name}
+                      {getTaskEquipmentInfo(sparePartPreselectedTask).assetCode
+                        ? ` (${getTaskEquipmentInfo(sparePartPreselectedTask).assetCode})`
+                        : ''}
+                    </p>
+                  </div>
+                ) : (
+                  <div>
+                    <label
+                      htmlFor="spare-part-task-select"
+                      className="mb-1.5 block text-xs font-medium text-[#F1F5F9]"
+                    >
+                      Active Maintenance Task <span className="text-[#F87171]">*</span>
+                    </label>
+                    <select
+                      id="spare-part-task-select"
+                      value={sparePartForm.maintenanceTaskId}
+                      onChange={(e) =>
+                        handleSparePartFieldChange('maintenanceTaskId', e.target.value)
+                      }
+                      disabled={isSubmittingSparePart}
+                      className={`w-full rounded-xl border bg-[#080F1C]/85 px-3.5 py-2.5 text-sm text-[#F1F5F9] focus:outline-none ${
+                        sparePartFormErrors.maintenanceTaskId
+                          ? 'border-[#EF4444]/70'
+                          : 'border-slate-700 focus:border-[#22D3EE]'
+                      }`}
+                    >
+                      <option value="">
+                        {eligibleTasksForSpareParts.length === 0
+                          ? 'No in-progress or blocked tasks available'
+                          : 'Select an in-progress or blocked task...'}
+                      </option>
+                      {eligibleTasksForSpareParts.map((t) => (
+                        <option key={t._id} value={t._id}>
+                          {t.title} ({MAINTENANCE_STATUS_BADGE_MAP[t.status]?.label || t.status})
+                        </option>
+                      ))}
+                    </select>
+                    {sparePartFormErrors.maintenanceTaskId && (
+                      <p className="mt-1 text-[11px] text-[#F87171]">
+                        {sparePartFormErrors.maintenanceTaskId}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {/* Inventory Item Selector */}
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <label
+                      htmlFor="spare-part-item-select"
+                      className="text-xs font-medium text-[#F1F5F9]"
+                    >
+                      Inventory Item <span className="text-[#F87171]">*</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={fetchActiveInventoryItems}
+                      disabled={isLoadingInventoryItems}
+                      className="inline-flex items-center gap-1 text-[11px] text-[#22D3EE] hover:underline disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={`h-3 w-3 ${isLoadingInventoryItems ? 'animate-spin' : ''}`}
+                      />
+                      Refresh Items
+                    </button>
+                  </div>
+
+                  {inventoryItemsError && (
+                    <div className="mb-2 flex items-start gap-2 rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 p-2.5 text-[11px] text-[#FCA5A5]">
+                      <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span>{inventoryItemsError}</span>
+                    </div>
+                  )}
+
+                  <select
+                    id="spare-part-item-select"
+                    value={sparePartForm.inventoryItemId}
+                    onChange={(e) =>
+                      handleSparePartFieldChange('inventoryItemId', e.target.value)
+                    }
+                    disabled={isLoadingInventoryItems || isSubmittingSparePart}
+                    className={`w-full rounded-xl border bg-[#080F1C]/85 px-3.5 py-2.5 text-sm text-[#F1F5F9] focus:outline-none ${
+                      sparePartFormErrors.inventoryItemId
+                        ? 'border-[#EF4444]/70'
+                        : 'border-slate-700 focus:border-[#22D3EE]'
+                    }`}
+                  >
+                    <option value="">
+                      {isLoadingInventoryItems
+                        ? 'Loading active inventory items...'
+                        : inventoryItems.length === 0
+                        ? 'No active inventory items found'
+                        : 'Select an inventory item...'}
+                    </option>
+                    {inventoryItems.map((item) => (
+                      <option key={item._id} value={item._id}>
+                        {item.name} ({item.sku}) — Stock: {item.quantity ?? 0} {item.unit}
+                      </option>
+                    ))}
+                  </select>
+                  {sparePartFormErrors.inventoryItemId && (
+                    <p className="mt-1 text-[11px] text-[#F87171]">
+                      {sparePartFormErrors.inventoryItemId}
+                    </p>
+                  )}
+                </div>
+
+                {/* Requested Quantity */}
+                <div>
+                  <label
+                    htmlFor="spare-part-quantity"
+                    className="mb-1.5 block text-xs font-medium text-[#F1F5F9]"
+                  >
+                    Requested Quantity <span className="text-[#F87171]">*</span>
+                  </label>
+                  <input
+                    id="spare-part-quantity"
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={sparePartForm.quantityRequested}
+                    onChange={(e) =>
+                      handleSparePartFieldChange('quantityRequested', e.target.value)
+                    }
+                    disabled={isSubmittingSparePart}
+                    className={`w-full rounded-xl border bg-[#080F1C]/85 px-3.5 py-2.5 text-sm text-[#F1F5F9] focus:outline-none ${
+                      sparePartFormErrors.quantityRequested
+                        ? 'border-[#EF4444]/70'
+                        : 'border-slate-700 focus:border-[#22D3EE]'
+                    }`}
+                  />
+                  {sparePartFormErrors.quantityRequested && (
+                    <p className="mt-1 text-[11px] text-[#F87171]">
+                      {sparePartFormErrors.quantityRequested}
+                    </p>
+                  )}
+                </div>
+
+                {/* Reason */}
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <label
+                      htmlFor="spare-part-reason"
+                      className="text-xs font-medium text-[#F1F5F9]"
+                    >
+                      Reason for Request <span className="text-[#F87171]">*</span>
+                    </label>
+                    <span className="font-mono-tech text-[11px] text-[#94A3B8]">
+                      {sparePartForm.reason.trim().length}/500
+                    </span>
+                  </div>
+                  <textarea
+                    id="spare-part-reason"
+                    rows={3}
+                    value={sparePartForm.reason}
+                    onChange={(e) => handleSparePartFieldChange('reason', e.target.value)}
+                    disabled={isSubmittingSparePart}
+                    placeholder="Explain why this spare part is required for the repair (5–500 characters)..."
+                    className={`w-full rounded-xl border bg-[#080F1C]/85 px-3.5 py-2 text-sm text-[#F1F5F9] placeholder-[#94A3B8]/50 focus:outline-none ${
+                      sparePartFormErrors.reason
+                        ? 'border-[#EF4444]/70'
+                        : 'border-slate-700 focus:border-[#22D3EE]'
+                    }`}
+                  />
+                  {sparePartFormErrors.reason && (
+                    <p className="mt-1 text-[11px] text-[#F87171]">
+                      {sparePartFormErrors.reason}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex items-start gap-2 rounded-xl border border-[#22D3EE]/30 bg-[#080F1C]/75 p-3 text-xs text-[#E2E8F0]">
+                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#22D3EE]" />
+                  <span>
+                    An administrator will review your request and issue approved parts from
+                    institutional inventory.
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-end gap-3 pt-2">
+                  <button
+                    type="button"
+                    disabled={isSubmittingSparePart}
+                    onClick={() => setSparePartModalOpen(false)}
+                    className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-[#F1F5F9]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSubmittingSparePart}
+                    className="inline-flex items-center gap-2 rounded-xl bg-[#22D3EE] px-4 py-2 text-xs font-semibold text-[#080F1C] disabled:opacity-60"
+                  >
+                    {isSubmittingSparePart && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    {isSubmittingSparePart ? 'Submitting...' : 'Submit Request'}
                   </button>
                 </div>
               </form>

@@ -18,6 +18,10 @@ import faultReportRoutes from "./routes/faultReport.routes.js";
 import bookingRoutes from "./routes/booking.routes.js";
 import inspectionRoutes from "./routes/inspection.routes.js";
 import maintenanceRoutes from "./routes/maintenance.routes.js";
+import inventoryRoutes from "./routes/inventory.routes.js";
+import inventoryTransactionRoutes from "./routes/inventoryTransaction.routes.js";
+import sparePartRequestRoutes from "./routes/sparePartRequest.routes.js";
+import procurementRequestRoutes from "./routes/procurementRequest.routes.js";
 
 import {
     notFound,
@@ -66,6 +70,19 @@ app.use("/api/fault-reports", faultReportRoutes);
 app.use("/api/bookings", bookingRoutes);
 app.use("/api/inspections", inspectionRoutes);
 app.use("/api/maintenance", maintenanceRoutes);
+app.use("/api/inventory", inventoryRoutes);
+app.use(
+    "/api/inventory/transactions",
+    inventoryTransactionRoutes
+);
+app.use(
+    "/api/spare-part-requests",
+    sparePartRequestRoutes
+);
+app.use(
+    "/api/procurement-requests",
+    procurementRequestRoutes
+);
 
 
 // Temporary development routes

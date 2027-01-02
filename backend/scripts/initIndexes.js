@@ -14,7 +14,10 @@ import Equipment from "../models/equipment.model.js";
 import FaultReport from "../models/faultReport.model.js";
 import Booking from "../models/booking.model.js";
 import Inspection from "../models/inspection.model.js";
-
+import MaintenanceTask from "../models/maintenanceTask.model.js";
+import InventoryItem from "../models/inventoryItem.model.js";
+import InventoryTransaction from "../models/inventoryTransaction.model.js";
+import SparePartRequest from "../models/sparePartRequest.model.js";
 
 const initializeIndexes = async () => {
     try {
@@ -31,7 +34,10 @@ const initializeIndexes = async () => {
             FaultReport,
             Booking,
             Inspection,
-            MaintenanceTask
+            MaintenanceTask,
+            InventoryItem,
+            InventoryTransaction,
+            SparePartRequest
         ];
 
         for (const model of models) {

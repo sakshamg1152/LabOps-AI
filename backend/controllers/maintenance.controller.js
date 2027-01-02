@@ -346,7 +346,9 @@ export const createMaintenanceTask = asyncHandler(
                     collegeId,
                     isActive: true
                 }).session(session);
-
+                if (!laboratory) {
+                    throw new ApiError(409, "Equipment laboratory is inactive or unavailable");
+                }
                 laboratory.markModified("isActive");
                 await laboratory.save({ session });
                 if (!laboratory) {
@@ -983,6 +985,32 @@ const updateTechnicianAssignment = async (
         return task;
     });
 };
+
+
+export const assignTechnician = asyncHandler(async (req, res) => {
+    const task = await updateTechnicianAssignment(req, false);
+
+    return res.status(200).json(
+        new ApiResponse(
+            200,
+            task,
+            "Technician assigned successfully"
+        )
+    );
+});
+
+export const reassignTechnician = asyncHandler(async (req, res) => {
+    const task = await updateTechnicianAssignment(req, true);
+
+    return res.status(200).json(
+        new ApiResponse(
+            200,
+            task,
+            "Technician reassigned successfully"
+        )
+    );
+});
+
 
 
 export const getMyMaintenanceTasks = asyncHandler(

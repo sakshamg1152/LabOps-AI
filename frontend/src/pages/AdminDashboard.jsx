@@ -69,6 +69,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   ShieldOff,
+  ShoppingCart,
   SlidersHorizontal,
   Sparkles,
   Tag,
@@ -136,6 +137,17 @@ import {
   reassignTechnician,
   returnMaintenanceTask,
 } from '../services/maintenance.service';
+import { getInventoryItems, getLowStockItems } from '../services/inventory.service';
+import {
+  getSparePartRequests,
+  issueSpareParts,
+  reviewSparePartRequest,
+} from '../services/sparePartRequest.service';
+import {
+  getProcurementRequests,
+  receiveProcurementStock,
+  reviewProcurementRequest,
+} from '../services/procurementRequest.service';
 import { formatRoleLabel } from '../utils/rolePaths';
 import { formatTimestampInTimezone, zonedDateTimeToUtcIso } from '../utils/timezone';
 
@@ -150,6 +162,8 @@ const SIDEBAR_SECTIONS = [
   { id: 'laboratories', label: 'Laboratories', icon: FlaskConical },
   { id: 'equipment', label: 'Equipment', icon: Cpu },
   { id: 'maintenance', label: 'Maintenance', icon: Wrench },
+  { id: 'spareParts', label: 'Spare-Part Requests', icon: ClipboardCheck },
+  { id: 'procurement', label: 'Procurement Requests', icon: ShoppingCart },
   { id: 'inventory', label: 'Inventory', icon: Boxes },
   { id: 'analytics', label: 'Analytics', icon: Activity },
   { id: 'settings', label: 'Settings', icon: Settings },
@@ -368,6 +382,97 @@ const INITIAL_MAINTENANCE_FORM = {
   priority: 'medium',
   dueDateYmd: '',
   dueTimeHm: '17:00',
+};
+
+const SPARE_PART_STATUS_OPTIONS = [
+  { value: 'pending', label: 'Pending' },
+  { value: 'approved', label: 'Approved' },
+  { value: 'partially_issued', label: 'Partially Issued' },
+  { value: 'issued', label: 'Issued' },
+  { value: 'rejected', label: 'Rejected' },
+  { value: 'cancelled', label: 'Cancelled' },
+];
+
+const SPARE_PART_STATUS_BADGE_MAP = {
+  pending: {
+    label: 'Pending',
+    className: 'bg-[#F59E0B]/15 text-[#FBBF24] border-[#F59E0B]/40',
+  },
+  approved: {
+    label: 'Approved',
+    className: 'bg-[#22D3EE]/15 text-[#22D3EE] border-[#22D3EE]/40',
+  },
+  partially_issued: {
+    label: 'Partially Issued',
+    className: 'bg-[#8B5CF6]/15 text-[#A78BFA] border-[#8B5CF6]/40',
+  },
+  issued: {
+    label: 'Issued',
+    className: 'bg-[#22C55E]/15 text-[#4ADE80] border-[#22C55E]/40',
+  },
+  rejected: {
+    label: 'Rejected',
+    className: 'bg-[#EF4444]/15 text-[#F87171] border-[#EF4444]/40',
+  },
+  cancelled: {
+    label: 'Cancelled',
+    className: 'bg-slate-700/45 text-slate-300 border-slate-600/60',
+  },
+};
+
+const INVENTORY_CATEGORY_OPTIONS = [
+  { value: 'computer_component', label: 'Computer Component' },
+  { value: 'peripheral', label: 'Peripheral' },
+  { value: 'network', label: 'Network' },
+  { value: 'electrical', label: 'Electrical' },
+  { value: 'consumable', label: 'Consumable' },
+  { value: 'office', label: 'Office' },
+  { value: 'other', label: 'Other' },
+];
+
+const INVENTORY_CATEGORY_LABELS = Object.fromEntries(
+  INVENTORY_CATEGORY_OPTIONS.map((item) => [item.value, item.label])
+);
+
+const PROCUREMENT_STATUS_OPTIONS = [
+  { value: 'pending', label: 'Pending' },
+  { value: 'approved', label: 'Approved' },
+  { value: 'rejected', label: 'Rejected' },
+  { value: 'ordered', label: 'Ordered' },
+  { value: 'partially_received', label: 'Partially Received' },
+  { value: 'received', label: 'Received' },
+  { value: 'cancelled', label: 'Cancelled' },
+];
+
+const PROCUREMENT_STATUS_BADGE_MAP = {
+  pending: {
+    label: 'Pending',
+    className: 'bg-[#F59E0B]/15 text-[#FBBF24] border-[#F59E0B]/40',
+  },
+  approved: {
+    label: 'Approved',
+    className: 'bg-[#22D3EE]/15 text-[#22D3EE] border-[#22D3EE]/40',
+  },
+  rejected: {
+    label: 'Rejected',
+    className: 'bg-[#EF4444]/15 text-[#F87171] border-[#EF4444]/40',
+  },
+  ordered: {
+    label: 'Ordered',
+    className: 'bg-[#38BDF8]/15 text-[#38BDF8] border-[#38BDF8]/40',
+  },
+  partially_received: {
+    label: 'Partially Received',
+    className: 'bg-[#8B5CF6]/15 text-[#C4B5FD] border-[#8B5CF6]/40',
+  },
+  received: {
+    label: 'Received',
+    className: 'bg-[#22C55E]/15 text-[#4ADE80] border-[#22C55E]/40',
+  },
+  cancelled: {
+    label: 'Cancelled',
+    className: 'bg-slate-700/45 text-slate-300 border-slate-600/60',
+  },
 };
 
 const SPEC_SUGGESTIONS_BY_CATEGORY = {
@@ -1389,6 +1494,9 @@ function getMaintActorDisplayName(actor) {
   if (actor.userId && typeof actor.userId === 'object' && actor.userId.fullName) {
     return actor.userId.fullName;
   }
+  if (actor.user && typeof actor.user === 'object' && actor.user.fullName) {
+    return actor.user.fullName;
+  }
   return null;
 }
 
@@ -1758,6 +1866,67 @@ export default function AdminDashboard() {
   const [cancelMaintReason, setCancelMaintReason] = useState('');
   const [cancelMaintError, setCancelMaintError] = useState('');
   const [isCancellingMaint, setIsCancellingMaint] = useState(false);
+
+  // Spare-Part Requests state
+  const [adminSparePartRequests, setAdminSparePartRequests] = useState([]);
+  const [unfilteredAdminSpareCounts, setUnfilteredAdminSpareCounts] = useState(null);
+  const [isLoadingAdminSpareParts, setIsLoadingAdminSpareParts] = useState(false);
+  const [isRefreshingAdminSpareParts, setIsRefreshingAdminSpareParts] = useState(false);
+  const [adminSparePartsError, setAdminSparePartsError] = useState('');
+  const [hasFetchedAdminSpareParts, setHasFetchedAdminSpareParts] = useState(false);
+  const adminSparePartsReqRef = useRef(0);
+  const [sparePartStatusFilter, setSparePartStatusFilter] = useState('all');
+  const [sparePartTaskFilter, setSparePartTaskFilter] = useState('all');
+  const [sparePartSearch, setSparePartSearch] = useState('');
+
+  // Review Spare-Part Request modal state
+  const [reviewSparePartModalState, setReviewSparePartModalState] = useState(null); // null | { request, decision: 'approved' | 'rejected' }
+  const [spareApprovedQtyInput, setSpareApprovedQtyInput] = useState('1');
+  const [spareReviewNotesInput, setSpareReviewNotesInput] = useState('');
+  const [spareReviewError, setSpareReviewError] = useState('');
+  const [isSubmittingSpareReview, setIsSubmittingSpareReview] = useState(false);
+
+  // Issue Spare Parts modal state
+  const [issueSparePartModalRequest, setIssueSparePartModalRequest] = useState(null);
+  const [issueQtyInput, setIssueQtyInput] = useState('1');
+  const [issueSpareError, setIssueSpareError] = useState('');
+  const [isIssuingSpareParts, setIsIssuingSpareParts] = useState(false);
+
+  // Inventory stock view state (read-only reflection of backend inventory)
+  const [inventoryItems, setInventoryItems] = useState([]);
+  const [isLoadingInventory, setIsLoadingInventory] = useState(false);
+  const [isRefreshingInventory, setIsRefreshingInventory] = useState(false);
+  const [inventoryFetchError, setInventoryFetchError] = useState('');
+  const [hasFetchedInventory, setHasFetchedInventory] = useState(false);
+  const [invSearch, setInvSearch] = useState('');
+  const [invCategoryFilter, setInvCategoryFilter] = useState('all');
+  const [invStatusFilter, setInvStatusFilter] = useState('all');
+  const [invLowStockOnly, setInvLowStockOnly] = useState(false);
+  const [adminLowStockItems, setAdminLowStockItems] = useState([]);
+
+  // Procurement Requests management state
+  const [adminProcurementRequests, setAdminProcurementRequests] = useState([]);
+  const [unfilteredAdminProcCounts, setUnfilteredAdminProcCounts] = useState(null);
+  const [isLoadingAdminProcurements, setIsLoadingAdminProcurements] = useState(false);
+  const [isRefreshingAdminProcurements, setIsRefreshingAdminProcurements] = useState(false);
+  const [adminProcurementsError, setAdminProcurementsError] = useState('');
+  const [hasFetchedAdminProcurements, setHasFetchedAdminProcurements] = useState(false);
+  const adminProcurementsReqRef = useRef(0);
+  const [procurementStatusFilter, setProcurementStatusFilter] = useState('all');
+  const [procurementSearch, setProcurementSearch] = useState('');
+
+  // Review Procurement Request modal state
+  const [reviewProcurementModalState, setReviewProcurementModalState] = useState(null); // null | { request, decision: 'approved' | 'rejected' }
+  const [procApprovedQtyInput, setProcApprovedQtyInput] = useState('1');
+  const [procReviewNotesInput, setProcReviewNotesInput] = useState('');
+  const [procReviewError, setProcReviewError] = useState('');
+  const [isSubmittingProcReview, setIsSubmittingProcReview] = useState(false);
+
+  // Receive Procurement Stock modal state
+  const [receiveStockModalRequest, setReceiveStockModalRequest] = useState(null);
+  const [receiveQtyInput, setReceiveQtyInput] = useState('1');
+  const [receiveStockError, setReceiveStockError] = useState('');
+  const [isReceivingProcStock, setIsReceivingProcStock] = useState(false);
 
   const dismissToast = useCallback((id) => {
     setToasts((prev) => prev.filter((item) => item.id !== id));
@@ -2219,6 +2388,262 @@ export default function AdminDashboard() {
     unfilteredMaintCounts,
   ]);
 
+  const computeAdminSpareCounts = useCallback((list) => {
+    const counts = {
+      total: list.length,
+      pending: 0,
+      approved: 0,
+      partially_issued: 0,
+      issued: 0,
+      rejected: 0,
+      cancelled: 0,
+    };
+    list.forEach((req) => {
+      if (Object.prototype.hasOwnProperty.call(counts, req.status)) {
+        counts[req.status] += 1;
+      }
+    });
+    return counts;
+  }, []);
+
+  const fetchAdminInventoryItems = useCallback(async ({ isRefresh = false } = {}) => {
+    if (isRefresh) {
+      setIsRefreshingInventory(true);
+    } else {
+      setIsLoadingInventory(true);
+    }
+    setInventoryFetchError('');
+
+    try {
+      const responseBody = await getInventoryItems();
+      const list = Array.isArray(responseBody?.data) ? responseBody.data : [];
+      setInventoryItems(list);
+      setHasFetchedInventory(true);
+      return { ok: true, list };
+    } catch (err) {
+      const message = !err?.response
+        ? 'Unable to connect to the server. Please check your network and try again.'
+        : err?.response?.data?.message || err?.message || 'Failed to load inventory items.';
+      setInventoryFetchError(message);
+      return { ok: false, message };
+    } finally {
+      setIsLoadingInventory(false);
+      setIsRefreshingInventory(false);
+    }
+  }, []);
+
+  const fetchAdminSparePartRequests = useCallback(
+    async (filters, { isRefresh = false, alsoRefreshUnfiltered = false } = {}) => {
+      const reqVersion = ++adminSparePartsReqRef.current;
+
+      if (isRefresh) {
+        setIsRefreshingAdminSpareParts(true);
+      } else {
+        setIsLoadingAdminSpareParts(true);
+      }
+      setAdminSparePartsError('');
+
+      const activeFilters = filters || {};
+      const isUnfiltered =
+        (!activeFilters.status || activeFilters.status === 'all') &&
+        (!activeFilters.maintenanceTaskId || activeFilters.maintenanceTaskId === 'all');
+
+      try {
+        const [filteredResp, unfilteredResp] = await Promise.all([
+          getSparePartRequests(activeFilters),
+          !isUnfiltered && alsoRefreshUnfiltered
+            ? getSparePartRequests()
+            : Promise.resolve(null),
+        ]);
+
+        if (reqVersion !== adminSparePartsReqRef.current) {
+          return { ok: false, stale: true };
+        }
+
+        const list = Array.isArray(filteredResp?.data) ? filteredResp.data : [];
+        setAdminSparePartRequests(list);
+        setHasFetchedAdminSpareParts(true);
+
+        if (isUnfiltered) {
+          setUnfilteredAdminSpareCounts(computeAdminSpareCounts(list));
+        } else if (unfilteredResp) {
+          const allList = Array.isArray(unfilteredResp?.data) ? unfilteredResp.data : [];
+          setUnfilteredAdminSpareCounts(computeAdminSpareCounts(allList));
+        }
+
+        return { ok: true, list };
+      } catch (err) {
+        if (reqVersion !== adminSparePartsReqRef.current) {
+          return { ok: false, stale: true };
+        }
+        const message = !err?.response
+          ? 'Unable to connect to the server. Please check your network and try again.'
+          : err?.response?.data?.message ||
+            err?.message ||
+            'Failed to load spare-part requests.';
+        setAdminSparePartsError(message);
+        return { ok: false, message };
+      } finally {
+        if (reqVersion === adminSparePartsReqRef.current) {
+          setIsLoadingAdminSpareParts(false);
+          setIsRefreshingAdminSpareParts(false);
+        }
+      }
+    },
+    [computeAdminSpareCounts]
+  );
+
+  // Sync Spare-Part Requests whenever the section or backend filters change
+  useEffect(() => {
+    if (activeSection !== 'spareParts') return;
+
+    const timer = setTimeout(() => {
+      fetchAdminSparePartRequests(
+        {
+          status: sparePartStatusFilter,
+          maintenanceTaskId: sparePartTaskFilter,
+        },
+        { alsoRefreshUnfiltered: unfilteredAdminSpareCounts === null }
+      );
+      if (!hasFetchedMaintenance && !isLoadingMaintenance) {
+        fetchMaintenanceTasksList({}, { alsoRefreshUnfiltered: true });
+      }
+      if (!hasFetchedInventory && !isLoadingInventory) {
+        fetchAdminInventoryItems();
+      }
+    }, 0);
+
+    return () => clearTimeout(timer);
+  }, [
+    activeSection,
+    fetchAdminInventoryItems,
+    fetchAdminSparePartRequests,
+    fetchMaintenanceTasksList,
+    hasFetchedInventory,
+    hasFetchedMaintenance,
+    isLoadingInventory,
+    isLoadingMaintenance,
+    sparePartStatusFilter,
+    sparePartTaskFilter,
+    unfilteredAdminSpareCounts,
+  ]);
+
+  const computeAdminProcurementCounts = useCallback((list) => {
+    const counts = {
+      total: list.length,
+      pending: 0,
+      approved: 0,
+      rejected: 0,
+      ordered: 0,
+      partially_received: 0,
+      received: 0,
+      cancelled: 0,
+    };
+    list.forEach((req) => {
+      if (Object.prototype.hasOwnProperty.call(counts, req.status)) {
+        counts[req.status] += 1;
+      }
+    });
+    return counts;
+  }, []);
+
+  const fetchAdminLowStockItems = useCallback(async () => {
+    try {
+      const responseBody = await getLowStockItems();
+      const list = Array.isArray(responseBody?.data) ? responseBody.data : [];
+      setAdminLowStockItems(list);
+      return { ok: true, list };
+    } catch {
+      return { ok: false };
+    }
+  }, []);
+
+  const fetchAdminProcurementRequests = useCallback(
+    async (filters, { isRefresh = false, alsoRefreshUnfiltered = false } = {}) => {
+      const reqVersion = ++adminProcurementsReqRef.current;
+
+      if (isRefresh) {
+        setIsRefreshingAdminProcurements(true);
+      } else {
+        setIsLoadingAdminProcurements(true);
+      }
+      setAdminProcurementsError('');
+
+      const activeFilters = filters || {};
+      const isUnfiltered = !activeFilters.status || activeFilters.status === 'all';
+
+      try {
+        const [filteredResp, unfilteredResp] = await Promise.all([
+          getProcurementRequests(activeFilters),
+          !isUnfiltered && alsoRefreshUnfiltered
+            ? getProcurementRequests()
+            : Promise.resolve(null),
+        ]);
+
+        if (reqVersion !== adminProcurementsReqRef.current) {
+          return { ok: false, stale: true };
+        }
+
+        const list = Array.isArray(filteredResp?.data) ? filteredResp.data : [];
+        setAdminProcurementRequests(list);
+        setHasFetchedAdminProcurements(true);
+
+        if (isUnfiltered) {
+          setUnfilteredAdminProcCounts(computeAdminProcurementCounts(list));
+        } else if (unfilteredResp) {
+          const allList = Array.isArray(unfilteredResp?.data) ? unfilteredResp.data : [];
+          setUnfilteredAdminProcCounts(computeAdminProcurementCounts(allList));
+        }
+
+        return { ok: true, list };
+      } catch (err) {
+        if (reqVersion !== adminProcurementsReqRef.current) {
+          return { ok: false, stale: true };
+        }
+        const message = !err?.response
+          ? 'Unable to connect to the server. Please check your network and try again.'
+          : err?.response?.data?.message ||
+            err?.message ||
+            'Failed to load procurement requests.';
+        setAdminProcurementsError(message);
+        return { ok: false, message };
+      } finally {
+        if (reqVersion === adminProcurementsReqRef.current) {
+          setIsLoadingAdminProcurements(false);
+          setIsRefreshingAdminProcurements(false);
+        }
+      }
+    },
+    [computeAdminProcurementCounts]
+  );
+
+  // Sync Procurement Requests whenever the section or status filter changes
+  useEffect(() => {
+    if (activeSection !== 'procurement') return;
+
+    const timer = setTimeout(() => {
+      fetchAdminProcurementRequests(
+        { status: procurementStatusFilter },
+        { alsoRefreshUnfiltered: unfilteredAdminProcCounts === null }
+      );
+      if (!hasFetchedInventory && !isLoadingInventory) {
+        fetchAdminInventoryItems();
+      }
+      fetchAdminLowStockItems();
+    }, 0);
+
+    return () => clearTimeout(timer);
+  }, [
+    activeSection,
+    fetchAdminInventoryItems,
+    fetchAdminLowStockItems,
+    fetchAdminProcurementRequests,
+    hasFetchedInventory,
+    isLoadingInventory,
+    procurementStatusFilter,
+    unfilteredAdminProcCounts,
+  ]);
+
   const handleSelectSection = (sectionId) => {
     setActiveSection(sectionId);
     if (sectionId === 'overview') {
@@ -2263,6 +2688,13 @@ export default function AdminDashboard() {
         fetchCollegeProfile();
       }
       fetchEligibleTechniciansList();
+    } else if (sectionId === 'inventory') {
+      if (!hasFetchedInventory && !isLoadingInventory) {
+        fetchAdminInventoryItems();
+      } else if (hasFetchedInventory && !isLoadingInventory && !isRefreshingInventory) {
+        fetchAdminInventoryItems({ isRefresh: true });
+      }
+      fetchAdminLowStockItems();
     } else if (sectionId === 'settings') {
       if (!hasFetchedCollegeProfile && !isLoadingCollegeProfile) {
         fetchCollegeProfile();
@@ -4430,12 +4862,514 @@ export default function AdminDashboard() {
     }
   };
 
+  /* ------------------------------------------------------------------------ */
+  /* Spare-Part Request Review, Issuance & Inventory Derived Helpers          */
+  /* ------------------------------------------------------------------------ */
+
+  const adminSparePartSummaryCounts = useMemo(() => {
+    if (unfilteredAdminSpareCounts) return unfilteredAdminSpareCounts;
+    return computeAdminSpareCounts(adminSparePartRequests);
+  }, [adminSparePartRequests, computeAdminSpareCounts, unfilteredAdminSpareCounts]);
+
+  const inventoryByIdMap = useMemo(() => {
+    const map = new Map();
+    inventoryItems.forEach((item) => {
+      if (item?._id) map.set(item._id, item);
+    });
+    return map;
+  }, [inventoryItems]);
+
+  const filteredAdminSpareParts = useMemo(() => {
+    const query = sparePartSearch.trim().toLowerCase();
+    if (!query) return adminSparePartRequests;
+    return adminSparePartRequests.filter((req) => {
+      const item =
+        req.inventoryItemId && typeof req.inventoryItemId === 'object'
+          ? req.inventoryItemId
+          : null;
+      const task =
+        req.maintenanceTaskId && typeof req.maintenanceTaskId === 'object'
+          ? req.maintenanceTaskId
+          : null;
+      return (
+        String(item?.name || '').toLowerCase().includes(query) ||
+        String(item?.sku || '').toLowerCase().includes(query) ||
+        String(task?.title || '').toLowerCase().includes(query) ||
+        String(req.reason || '').toLowerCase().includes(query)
+      );
+    });
+  }, [adminSparePartRequests, sparePartSearch]);
+
+  const hasAdminSparePartFilters =
+    sparePartStatusFilter !== 'all' ||
+    sparePartTaskFilter !== 'all' ||
+    sparePartSearch.trim() !== '';
+
+  const clearAdminSparePartFilters = () => {
+    setSparePartStatusFilter('all');
+    setSparePartTaskFilter('all');
+    setSparePartSearch('');
+  };
+
+  const inventorySummaryCounts = useMemo(() => {
+    const counts = { total: inventoryItems.length, active: 0, lowStock: 0, inactive: 0 };
+    inventoryItems.forEach((item) => {
+      if (item.isActive) {
+        counts.active += 1;
+        if ((item.quantity ?? 0) <= (item.minimumStockLevel ?? 0)) {
+          counts.lowStock += 1;
+        }
+      } else {
+        counts.inactive += 1;
+      }
+    });
+    return counts;
+  }, [inventoryItems]);
+
+  const filteredInventoryItems = useMemo(() => {
+    const query = invSearch.trim().toLowerCase();
+    return inventoryItems.filter((item) => {
+      if (invCategoryFilter !== 'all' && item.category !== invCategoryFilter) return false;
+      if (invStatusFilter === 'active' && !item.isActive) return false;
+      if (invStatusFilter === 'inactive' && item.isActive) return false;
+      if (invLowStockOnly && (item.quantity ?? 0) > (item.minimumStockLevel ?? 0)) return false;
+      if (!query) return true;
+      return (
+        String(item.name || '').toLowerCase().includes(query) ||
+        String(item.sku || '').toLowerCase().includes(query) ||
+        String(item.manufacturer || '').toLowerCase().includes(query) ||
+        String(item.storageLocation || '').toLowerCase().includes(query)
+      );
+    });
+  }, [invCategoryFilter, invLowStockOnly, invSearch, invStatusFilter, inventoryItems]);
+
+  const hasInventoryFilters =
+    invSearch.trim() !== '' ||
+    invCategoryFilter !== 'all' ||
+    invStatusFilter !== 'all' ||
+    invLowStockOnly;
+
+  const clearInventoryFilters = () => {
+    setInvSearch('');
+    setInvCategoryFilter('all');
+    setInvStatusFilter('all');
+    setInvLowStockOnly(false);
+  };
+
+  const openReviewSparePartModal = (request, decision) => {
+    setReviewSparePartModalState({ request, decision });
+    setSpareApprovedQtyInput(String(request?.quantityRequested ?? 1));
+    setSpareReviewNotesInput('');
+    setSpareReviewError('');
+  };
+
+  const handleSubmitSparePartReview = async (e) => {
+    e.preventDefault();
+    if (!reviewSparePartModalState?.request?._id || isSubmittingSpareReview) return;
+
+    const { request, decision } = reviewSparePartModalState;
+    const trimmedNotes = spareReviewNotesInput.trim();
+    if (trimmedNotes.length > 500) {
+      setSpareReviewError('Review notes cannot exceed 500 characters.');
+      return;
+    }
+
+    const payload = { decision };
+    if (trimmedNotes) {
+      payload.reviewNotes = trimmedNotes;
+    }
+
+    if (decision === 'approved') {
+      const qtyApproved = Number(spareApprovedQtyInput);
+      if (!Number.isInteger(qtyApproved) || qtyApproved < 1) {
+        setSpareReviewError('Approved quantity must be a positive whole number.');
+        return;
+      }
+      if (qtyApproved > request.quantityRequested) {
+        setSpareReviewError(
+          `Approved quantity cannot exceed requested quantity (${request.quantityRequested}).`
+        );
+        return;
+      }
+      payload.quantityApproved = qtyApproved;
+    }
+
+    setIsSubmittingSpareReview(true);
+    setSpareReviewError('');
+
+    try {
+      const responseBody = await reviewSparePartRequest(request._id, payload);
+      setReviewSparePartModalState(null);
+      addToast(
+        'success',
+        decision === 'approved' ? 'Spare-Part Request Approved' : 'Spare-Part Request Rejected',
+        responseBody?.message || `Spare-part request ${decision} successfully.`
+      );
+      await fetchAdminSparePartRequests(
+        {
+          status: sparePartStatusFilter,
+          maintenanceTaskId: sparePartTaskFilter,
+        },
+        { isRefresh: true, alsoRefreshUnfiltered: true }
+      );
+    } catch (err) {
+      const msg = !err?.response
+        ? 'Unable to connect to the server. Please check your network.'
+        : err?.response?.data?.message || err?.message || 'Unable to review spare-part request.';
+      setSpareReviewError(msg);
+      if (err?.response?.status === 409) {
+        fetchAdminSparePartRequests(
+          {
+            status: sparePartStatusFilter,
+            maintenanceTaskId: sparePartTaskFilter,
+          },
+          { isRefresh: true, alsoRefreshUnfiltered: true }
+        );
+      }
+    } finally {
+      setIsSubmittingSpareReview(false);
+    }
+  };
+
+  const openIssueSparePartModal = (request) => {
+    const remaining = Math.max(
+      (request?.quantityApproved ?? 0) - (request?.quantityIssued ?? 0),
+      0
+    );
+    setIssueSparePartModalRequest(request);
+    setIssueQtyInput(String(remaining > 0 ? remaining : 1));
+    setIssueSpareError('');
+    if (!hasFetchedInventory && !isLoadingInventory) {
+      fetchAdminInventoryItems();
+    }
+  };
+
+  const handleSubmitIssueSpareParts = async (e) => {
+    e.preventDefault();
+    if (!issueSparePartModalRequest?._id || isIssuingSpareParts) return;
+
+    const req = issueSparePartModalRequest;
+    const remainingApproved = Math.max(
+      (req.quantityApproved ?? 0) - (req.quantityIssued ?? 0),
+      0
+    );
+    const qtyToIssue = Number(issueQtyInput);
+
+    if (!Number.isInteger(qtyToIssue) || qtyToIssue < 1) {
+      setIssueSpareError('Quantity to issue must be a positive whole number.');
+      return;
+    }
+    if (qtyToIssue > remainingApproved) {
+      setIssueSpareError(
+        `Issue quantity cannot exceed the remaining approved quantity (${remainingApproved}).`
+      );
+      return;
+    }
+
+    setIsIssuingSpareParts(true);
+    setIssueSpareError('');
+
+    try {
+      const responseBody = await issueSpareParts(req._id, {
+        quantityToIssue: qtyToIssue,
+      });
+      const stockInfo = responseBody?.data?.stock;
+      const updatedReq = responseBody?.data?.request;
+      setIssueSparePartModalRequest(null);
+
+      const stockNote =
+        stockInfo && typeof stockInfo.newQuantity === 'number'
+          ? ` Remaining stock: ${stockInfo.newQuantity}.`
+          : '';
+      const statusNote = updatedReq?.status
+        ? ` Request status: ${
+            SPARE_PART_STATUS_BADGE_MAP[updatedReq.status]?.label || updatedReq.status
+          }.`
+        : '';
+
+      addToast(
+        'success',
+        'Spare Parts Issued',
+        `${responseBody?.message || 'Spare parts issued successfully.'}${statusNote}${stockNote}`
+      );
+
+      // Refresh both spare-part requests and inventory stock quantities after issuance
+      await Promise.all([
+        fetchAdminSparePartRequests(
+          {
+            status: sparePartStatusFilter,
+            maintenanceTaskId: sparePartTaskFilter,
+          },
+          { isRefresh: true, alsoRefreshUnfiltered: true }
+        ),
+        fetchAdminInventoryItems({ isRefresh: true }),
+      ]);
+    } catch (err) {
+      const msg = !err?.response
+        ? 'Unable to connect to the server. Please check your network.'
+        : err?.response?.data?.message || err?.message || 'Unable to issue spare parts.';
+      setIssueSpareError(msg);
+      if (err?.response?.status === 409) {
+        fetchAdminSparePartRequests(
+          {
+            status: sparePartStatusFilter,
+            maintenanceTaskId: sparePartTaskFilter,
+          },
+          { isRefresh: true, alsoRefreshUnfiltered: true }
+        );
+        fetchAdminInventoryItems({ isRefresh: true });
+      }
+    } finally {
+      setIsIssuingSpareParts(false);
+    }
+  };
+
+  /* ------------------------------------------------------------------------ */
+  /* Procurement Request Management Derived Data & Handlers                   */
+  /* ------------------------------------------------------------------------ */
+
+  const adminProcurementSummaryCounts = useMemo(() => {
+    if (unfilteredAdminProcCounts) return unfilteredAdminProcCounts;
+    return computeAdminProcurementCounts(adminProcurementRequests);
+  }, [adminProcurementRequests, computeAdminProcurementCounts, unfilteredAdminProcCounts]);
+
+  const filteredAdminProcurements = useMemo(() => {
+    const query = procurementSearch.trim().toLowerCase();
+    if (!query) return adminProcurementRequests;
+    return adminProcurementRequests.filter((req) => {
+      const item =
+        req.inventoryItemId && typeof req.inventoryItemId === 'object'
+          ? req.inventoryItemId
+          : null;
+      const requesterName = getMaintActorDisplayName(req.requestedBy) || '';
+      const requesterRole =
+        req.requestedBy && typeof req.requestedBy === 'object'
+          ? formatRoleLabel(req.requestedBy.role || '')
+          : '';
+      return (
+        String(item?.name || '').toLowerCase().includes(query) ||
+        String(item?.sku || '').toLowerCase().includes(query) ||
+        requesterName.toLowerCase().includes(query) ||
+        requesterRole.toLowerCase().includes(query) ||
+        String(req.reason || '').toLowerCase().includes(query) ||
+        String(req.reviewNotes || '').toLowerCase().includes(query)
+      );
+    });
+  }, [adminProcurementRequests, procurementSearch]);
+
+  const hasAdminProcurementFilters =
+    procurementStatusFilter !== 'all' || procurementSearch.trim() !== '';
+
+  const clearAdminProcurementFilters = () => {
+    setProcurementStatusFilter('all');
+    setProcurementSearch('');
+  };
+
+  const openReviewProcurementModal = (request, decision) => {
+    setReviewProcurementModalState({ request, decision });
+    setProcApprovedQtyInput(String(request?.quantityRequested ?? 1));
+    setProcReviewNotesInput('');
+    setProcReviewError('');
+  };
+
+  const handleSubmitProcurementReview = async (e) => {
+    e.preventDefault();
+    if (!reviewProcurementModalState?.request?._id || isSubmittingProcReview) return;
+
+    const { request, decision } = reviewProcurementModalState;
+    const trimmedNotes = procReviewNotesInput.trim();
+    if (trimmedNotes.length > 1000) {
+      setProcReviewError('Review notes cannot exceed 1000 characters.');
+      return;
+    }
+
+    const payload = {
+      decision,
+      reviewNotes: trimmedNotes,
+    };
+
+    if (decision === 'approved') {
+      const qtyApproved = Number(procApprovedQtyInput);
+      if (!Number.isInteger(qtyApproved) || qtyApproved < 1) {
+        setProcReviewError('Approved quantity must be a positive whole number.');
+        return;
+      }
+      if (qtyApproved > request.quantityRequested) {
+        setProcReviewError(
+          `Approved quantity cannot exceed requested quantity (${request.quantityRequested}).`
+        );
+        return;
+      }
+      payload.quantityApproved = qtyApproved;
+    }
+
+    setIsSubmittingProcReview(true);
+    setProcReviewError('');
+
+    try {
+      const responseBody = await reviewProcurementRequest(request._id, payload);
+      const updated = responseBody?.data;
+
+      setReviewProcurementModalState(null);
+
+      // Update visible request immediately while keeping populated fields intact
+      if (updated) {
+        setAdminProcurementRequests((prev) =>
+          prev.map((item) =>
+            item._id === request._id
+              ? {
+                  ...item,
+                  status: updated.status ?? decision,
+                  quantityApproved:
+                    updated.quantityApproved ??
+                    (decision === 'approved' ? payload.quantityApproved : 0),
+                  reviewNotes: updated.reviewNotes ?? trimmedNotes,
+                  reviewedAt: updated.reviewedAt ?? new Date().toISOString(),
+                }
+              : item
+          )
+        );
+      }
+
+      addToast(
+        'success',
+        decision === 'approved'
+          ? 'Procurement Request Approved'
+          : 'Procurement Request Rejected',
+        responseBody?.message || `Procurement request ${decision} successfully.`
+      );
+
+      await fetchAdminProcurementRequests(
+        { status: procurementStatusFilter },
+        { isRefresh: true, alsoRefreshUnfiltered: true }
+      );
+    } catch (err) {
+      const msg = !err?.response
+        ? 'Unable to connect to the server. Please check your network.'
+        : err?.response?.data?.message ||
+          err?.message ||
+          'Unable to review procurement request.';
+      setProcReviewError(msg);
+      if (err?.response?.status === 409) {
+        fetchAdminProcurementRequests(
+          { status: procurementStatusFilter },
+          { isRefresh: true, alsoRefreshUnfiltered: true }
+        );
+      }
+    } finally {
+      setIsSubmittingProcReview(false);
+    }
+  };
+
+  const openReceiveStockModal = (request) => {
+    const remaining = Math.max(
+      (request?.quantityApproved ?? 0) - (request?.quantityReceived ?? 0),
+      0
+    );
+    setReceiveStockModalRequest(request);
+    setReceiveQtyInput(String(remaining > 0 ? remaining : 1));
+    setReceiveStockError('');
+    if (!hasFetchedInventory && !isLoadingInventory) {
+      fetchAdminInventoryItems();
+    }
+  };
+
+  const handleSubmitReceiveProcurementStock = async (e) => {
+    e.preventDefault();
+    if (!receiveStockModalRequest?._id || isReceivingProcStock) return;
+
+    const req = receiveStockModalRequest;
+    const remainingApproved = Math.max(
+      (req.quantityApproved ?? 0) - (req.quantityReceived ?? 0),
+      0
+    );
+    const qtyReceived = Number(receiveQtyInput);
+
+    if (!Number.isInteger(qtyReceived) || qtyReceived < 1) {
+      setReceiveStockError('Received quantity must be a positive whole number.');
+      return;
+    }
+    if (qtyReceived > remainingApproved) {
+      setReceiveStockError(
+        `Received quantity cannot exceed the remaining approved quantity (${remainingApproved}).`
+      );
+      return;
+    }
+
+    setIsReceivingProcStock(true);
+    setReceiveStockError('');
+
+    try {
+      const responseBody = await receiveProcurementStock(req._id, {
+        quantityReceived: qtyReceived,
+      });
+      const updated = responseBody?.data;
+      setReceiveStockModalRequest(null);
+
+      // Update request immediately while refreshing authoritative procurement and inventory data
+      const nextReceivedTotal =
+        updated?.quantityReceived ?? (req.quantityReceived ?? 0) + qtyReceived;
+      const nextStatus =
+        updated?.status ||
+        (nextReceivedTotal >= (req.quantityApproved ?? 0) ? 'received' : 'partially_received');
+
+      setAdminProcurementRequests((prev) =>
+        prev.map((item) =>
+          item._id === req._id
+            ? {
+                ...item,
+                quantityReceived: nextReceivedTotal,
+                status: nextStatus,
+              }
+            : item
+        )
+      );
+
+      const statusLabel = PROCUREMENT_STATUS_BADGE_MAP[nextStatus]?.label || nextStatus;
+      addToast(
+        'success',
+        'Procurement Stock Received',
+        `${responseBody?.message || 'Stock received successfully.'} Total received: ${nextReceivedTotal}/${req.quantityApproved ?? 0} • Status: ${statusLabel}.`
+      );
+
+      await Promise.all([
+        fetchAdminProcurementRequests(
+          { status: procurementStatusFilter },
+          { isRefresh: true, alsoRefreshUnfiltered: true }
+        ),
+        fetchAdminInventoryItems({ isRefresh: true }),
+        fetchAdminLowStockItems(),
+      ]);
+    } catch (err) {
+      const msg = !err?.response
+        ? 'Unable to connect to the server. Please check your network.'
+        : err?.response?.data?.message ||
+          err?.message ||
+          'Unable to receive procurement stock.';
+      setReceiveStockError(msg);
+      if (err?.response?.status === 409) {
+        fetchAdminProcurementRequests(
+          { status: procurementStatusFilter },
+          { isRefresh: true, alsoRefreshUnfiltered: true }
+        );
+        fetchAdminInventoryItems({ isRefresh: true });
+        fetchAdminLowStockItems();
+      }
+    } finally {
+      setIsReceivingProcStock(false);
+    }
+  };
+
   // Escape key support for open dialogs
   useEffect(() => {
     const handleKeyDown = (event) => {
       if (event.key !== 'Escape') return;
       if (confirmAction && !mutatingId) {
         setConfirmAction(null);
+      } else if (reviewProcurementModalState && !isSubmittingProcReview) {
+        setReviewProcurementModalState(null);
+      } else if (receiveStockModalRequest && !isReceivingProcStock) {
+        setReceiveStockModalRequest(null);
       } else if (eqFormModalOpen && !isSavingEquipment) {
         setEqFormModalOpen(false);
         setEditingEquipment(null);
@@ -4497,6 +5431,10 @@ export default function AdminDashboard() {
     detailStaff,
     detailInvitation,
     timezoneDropdownOpen,
+    reviewProcurementModalState,
+    isSubmittingProcReview,
+    receiveStockModalRequest,
+    isReceivingProcStock,
   ]);
 
   const activeSectionMeta =
@@ -8071,6 +9009,1479 @@ export default function AdminDashboard() {
                   </div>
                 )}
               </Motion.div>
+            ) : activeSection === 'maintenance' ? (
+              /* ============================================================ */
+              /* MAINTENANCE MANAGEMENT SECTION                               */
+              /* ============================================================ */
+              <Motion.div
+                key="maintenance-section"
+                initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={prefersReducedMotion ? undefined : { opacity: 0, y: -10 }}
+                transition={{ duration: prefersReducedMotion ? 0 : 0.25 }}
+                className="space-y-6"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div>
+                    <p className="text-sm text-[#94A3B8]">
+                      Schedule corrective and preventive maintenance, allocate technicians, and
+                      review submitted work orders.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        fetchMaintenanceTasksList(buildCurrentMaintBackendFilters(), {
+                          isRefresh: true,
+                          alsoRefreshUnfiltered: true,
+                        })
+                      }
+                      disabled={isLoadingMaintenance || isRefreshingMaintenance}
+                      className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-[#111C2E] px-3.5 py-2 text-xs font-medium text-[#F1F5F9] hover:border-[#22D3EE]/50 hover:text-[#22D3EE] disabled:opacity-60"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${isRefreshingMaintenance ? 'animate-spin' : ''}`}
+                      />
+                      Refresh
+                    </button>
+                    <Motion.button
+                      type="button"
+                      onClick={openCreateMaintModal}
+                      whileHover={prefersReducedMotion ? undefined : { scale: 1.02 }}
+                      whileTap={prefersReducedMotion ? undefined : { scale: 0.98 }}
+                      className="inline-flex items-center gap-2 rounded-xl bg-[#22D3EE] px-4 py-2 text-xs font-semibold text-[#080F1C] hover:bg-[#38BDF8]"
+                    >
+                      <Plus className="h-4 w-4" />
+                      Create Maintenance Task
+                    </Motion.button>
+                  </div>
+                </div>
+
+                {isLoadingMaintenance && !hasFetchedMaintenance ? (
+                  <MaintenanceLoadingSkeleton />
+                ) : maintenanceFetchError && !hasFetchedMaintenance ? (
+                  <div className="rounded-2xl border border-[#EF4444]/40 bg-[#111C2E]/90 p-8 text-center">
+                    <AlertCircle className="mx-auto h-10 w-10 text-[#F87171]" />
+                    <h2 className="mt-3 font-display text-lg font-bold text-[#F1F5F9]">
+                      Unable to Load Maintenance Tasks
+                    </h2>
+                    <p className="mt-1 text-xs text-[#94A3B8]">{maintenanceFetchError}</p>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        fetchMaintenanceTasksList(buildCurrentMaintBackendFilters(), {
+                          alsoRefreshUnfiltered: true,
+                        })
+                      }
+                      className="mt-4 inline-flex items-center gap-2 rounded-xl bg-[#22D3EE] px-4 py-2 text-xs font-semibold text-[#080F1C]"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      Retry
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    {/* 7 Summary Cards (Unfiltered Totals) */}
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-7">
+                      {[
+                        {
+                          status: 'pending_assignment',
+                          label: 'Pending Assignment',
+                          value: maintenanceSummaryCounts.pending_assignment,
+                          color: '#94A3B8',
+                        },
+                        {
+                          status: 'assigned',
+                          label: 'Assigned',
+                          value: maintenanceSummaryCounts.assigned,
+                          color: '#22D3EE',
+                        },
+                        {
+                          status: 'in_progress',
+                          label: 'In Progress',
+                          value: maintenanceSummaryCounts.in_progress,
+                          color: '#14B8A6',
+                        },
+                        {
+                          status: 'blocked',
+                          label: 'Blocked',
+                          value: maintenanceSummaryCounts.blocked,
+                          color: '#F59E0B',
+                        },
+                        {
+                          status: 'awaiting_review',
+                          label: 'Awaiting Review',
+                          value: maintenanceSummaryCounts.awaiting_review,
+                          color: '#8B5CF6',
+                        },
+                        {
+                          status: 'completed',
+                          label: 'Completed',
+                          value: maintenanceSummaryCounts.completed,
+                          color: '#22C55E',
+                        },
+                        {
+                          status: 'cancelled',
+                          label: 'Cancelled',
+                          value: maintenanceSummaryCounts.cancelled,
+                          color: '#EF4444',
+                        },
+                      ].map((card) => (
+                        <button
+                          key={card.status}
+                          type="button"
+                          onClick={() =>
+                            setMaintStatusFilter((prev) =>
+                              prev === card.status ? 'all' : card.status
+                            )
+                          }
+                          className={`rounded-xl border p-3.5 text-left transition-colors ${
+                            maintStatusFilter === card.status
+                              ? 'border-[#22D3EE] bg-[#22D3EE]/10'
+                              : 'border-slate-800 bg-[#111C2E]/90 hover:border-slate-700'
+                          }`}
+                        >
+                          <p className="text-[11px] font-medium text-[#94A3B8]">{card.label}</p>
+                          <p
+                            className="mt-1.5 font-display text-2xl font-bold"
+                            style={{ color: card.color }}
+                          >
+                            {card.value}
+                          </p>
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Filters Toolbar */}
+                    <div className="rounded-2xl border border-slate-800 bg-[#111C2E]/90 p-4 space-y-3">
+                      <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
+                        <div className="relative md:col-span-4">
+                          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
+                          <input
+                            type="text"
+                            value={maintSearch}
+                            onChange={(e) => setMaintSearch(e.target.value)}
+                            placeholder="Search by task title, equipment, or asset code..."
+                            aria-label="Search maintenance tasks"
+                            className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/80 py-2 pl-9 pr-3 text-xs text-[#F1F5F9] placeholder-[#94A3B8]/55 focus:border-[#22D3EE] focus:outline-none"
+                          />
+                        </div>
+
+                        <div className="md:col-span-2">
+                          <select
+                            aria-label="Filter by maintenance status"
+                            value={maintStatusFilter}
+                            onChange={(e) => setMaintStatusFilter(e.target.value)}
+                            className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/80 px-3 py-2 text-xs text-[#F1F5F9] focus:border-[#22D3EE] focus:outline-none"
+                          >
+                            <option value="all">All Statuses</option>
+                            {MAINTENANCE_STATUS_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="md:col-span-2">
+                          <select
+                            aria-label="Filter by priority"
+                            value={maintPriorityFilter}
+                            onChange={(e) => setMaintPriorityFilter(e.target.value)}
+                            className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/80 px-3 py-2 text-xs text-[#F1F5F9] focus:border-[#22D3EE] focus:outline-none"
+                          >
+                            <option value="all">All Priorities</option>
+                            {MAINTENANCE_PRIORITY_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="md:col-span-2">
+                          <select
+                            aria-label="Filter by maintenance type"
+                            value={maintTypeFilter}
+                            onChange={(e) => setMaintTypeFilter(e.target.value)}
+                            className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/80 px-3 py-2 text-xs text-[#F1F5F9] focus:border-[#22D3EE] focus:outline-none"
+                          >
+                            <option value="all">All Types</option>
+                            <option value="corrective">Corrective</option>
+                            <option value="preventive">Preventive</option>
+                          </select>
+                        </div>
+
+                        <div className="md:col-span-2">
+                          <select
+                            aria-label="Filter by assigned technician"
+                            value={maintTechFilter}
+                            onChange={(e) => setMaintTechFilter(e.target.value)}
+                            className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/80 px-3 py-2 text-xs text-[#F1F5F9] focus:border-[#22D3EE] focus:outline-none"
+                          >
+                            <option value="all">All Technicians</option>
+                            <option value="unassigned">Unassigned Only</option>
+                            {eligibleTechnicians.map((tech) => (
+                              <option key={tech._id} value={tech._id}>
+                                {tech.fullName}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3 md:grid-cols-12 items-center">
+                        <div className="md:col-span-4">
+                          <select
+                            aria-label="Filter by laboratory"
+                            value={maintLabFilter}
+                            onChange={(e) => setMaintLabFilter(e.target.value)}
+                            className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/80 px-3 py-2 text-xs text-[#F1F5F9] focus:border-[#22D3EE] focus:outline-none"
+                          >
+                            <option value="all">All Laboratories</option>
+                            {laboratories.map((lab) => (
+                              <option key={lab._id} value={lab._id}>
+                                {lab.name} ({lab.code})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="md:col-span-4">
+                          <select
+                            aria-label="Filter by equipment"
+                            value={maintEquipmentFilter}
+                            onChange={(e) => setMaintEquipmentFilter(e.target.value)}
+                            className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/80 px-3 py-2 text-xs text-[#F1F5F9] focus:border-[#22D3EE] focus:outline-none"
+                          >
+                            <option value="all">All Equipment</option>
+                            {equipmentList.map((eq) => (
+                              <option key={eq._id} value={eq._id}>
+                                {eq.name} ({eq.assetCode})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 text-xs text-[#94A3B8] md:col-span-4">
+                          <span>
+                            Showing{' '}
+                            <strong className="text-[#F1F5F9]">
+                              {filteredMaintenanceTasks.length}
+                            </strong>{' '}
+                            tasks
+                          </span>
+                          {hasMaintFilters && (
+                            <button
+                              type="button"
+                              onClick={clearMaintFilters}
+                              className="inline-flex items-center gap-1 text-[#22D3EE] hover:underline"
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                              Clear filters
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {maintenanceFetchError && (
+                        <div className="rounded-xl border border-[#EF4444]/40 bg-[#EF4444]/10 p-3 text-xs text-[#F87171]">
+                          {maintenanceFetchError}
+                        </div>
+                      )}
+
+                      {isLoadingMaintenance || isRefreshingMaintenance ? (
+                        <div className="space-y-3 py-2">
+                          {Array.from({ length: 3 }).map((_, idx) => (
+                            <div
+                              key={idx}
+                              className="h-16 animate-pulse rounded-xl bg-slate-800/70"
+                            />
+                          ))}
+                        </div>
+                      ) : filteredMaintenanceTasks.length === 0 ? (
+                        <div className="rounded-xl border border-dashed border-slate-800 bg-[#080F1C]/60 py-12 text-center">
+                          <Wrench className="mx-auto h-9 w-9 text-[#94A3B8]/60" />
+                          <p className="mt-3 text-sm font-semibold text-[#F1F5F9]">
+                            No Maintenance Tasks Found
+                          </p>
+                          <p className="mt-1 text-xs text-[#94A3B8]">
+                            {hasMaintFilters
+                              ? 'No tasks match your active filters.'
+                              : 'Create a maintenance task to start tracking repairs or preventive checks.'}
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <table className="w-full min-w-[980px] text-left text-xs">
+                            <thead>
+                              <tr className="border-b border-slate-800 font-mono-tech text-[11px] uppercase text-[#94A3B8]">
+                                <th className="pb-3 pr-4">Task</th>
+                                <th className="pb-3 pr-4">Equipment</th>
+                                <th className="pb-3 pr-4">Laboratory</th>
+                                <th className="pb-3 pr-4">Type</th>
+                                <th className="pb-3 pr-4">Priority</th>
+                                <th className="pb-3 pr-4">Technician</th>
+                                <th className="pb-3 pr-4">Status</th>
+                                <th className="pb-3 pr-4">Due Date</th>
+                                <th className="pb-3">Actions</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-800/75">
+                              {filteredMaintenanceTasks.map((task) => {
+                                const eq = getMaintEquipmentInfo(task);
+                                const lab = getMaintLabInfo(task);
+                                const techName = getMaintActorDisplayName(task.assignedTechnician);
+                                const statusBadge =
+                                  MAINTENANCE_STATUS_BADGE_MAP[task.status] ||
+                                  MAINTENANCE_STATUS_BADGE_MAP.pending_assignment;
+                                const prioBadge =
+                                  MAINTENANCE_PRIORITY_BADGE_MAP[task.priority] ||
+                                  MAINTENANCE_PRIORITY_BADGE_MAP.medium;
+                                const canCancel = ![
+                                  'completed',
+                                  'cancelled',
+                                ].includes(task.status);
+
+                                return (
+                                  <tr key={task._id} className="hover:bg-[#080F1C]/50">
+                                    <td className="py-3.5 pr-4 font-semibold text-[#F1F5F9]">
+                                      {task.title}
+                                    </td>
+                                    <td className="py-3.5 pr-4">
+                                      <p className="text-[#F1F5F9]">{eq.name}</p>
+                                      {eq.assetCode && (
+                                        <span className="font-mono-tech text-[11px] text-[#22D3EE]">
+                                          {eq.assetCode}
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="py-3.5 pr-4 text-[#94A3B8]">
+                                      {lab.name}
+                                      {lab.code ? ` (${lab.code})` : ''}
+                                    </td>
+                                    <td className="py-3.5 pr-4 capitalize text-[#DDD6FE]">
+                                      {task.maintenanceType}
+                                    </td>
+                                    <td className="py-3.5 pr-4">
+                                      <span
+                                        className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${prioBadge.className}`}
+                                      >
+                                        {prioBadge.label}
+                                      </span>
+                                    </td>
+                                    <td className="py-3.5 pr-4 text-[#94A3B8]">
+                                      {techName || 'Unassigned'}
+                                    </td>
+                                    <td className="py-3.5 pr-4">
+                                      <span
+                                        className={`rounded-full border px-2.5 py-0.5 text-[10px] font-medium ${statusBadge.className}`}
+                                      >
+                                        {statusBadge.label}
+                                      </span>
+                                    </td>
+                                    <td className="py-3.5 pr-4 font-mono-tech text-[#94A3B8]">
+                                      {task.dueDate
+                                        ? formatTimestampInTimezone(
+                                            task.dueDate,
+                                            adminCollegeTimezone
+                                          )
+                                        : '—'}
+                                    </td>
+                                    <td className="py-3.5">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => openMaintTaskDetails(task._id)}
+                                          className="rounded-lg border border-slate-700 bg-[#080F1C] px-2.5 py-1 text-[11px] text-[#F1F5F9] hover:border-[#22D3EE]/50"
+                                        >
+                                          Details
+                                        </button>
+                                        {task.status === 'pending_assignment' && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              openAssignTechnicianModal(task, 'assign')
+                                            }
+                                            className="rounded-lg bg-[#22D3EE] px-2.5 py-1 text-[11px] font-semibold text-[#080F1C]"
+                                          >
+                                            Assign
+                                          </button>
+                                        )}
+                                        {task.status === 'assigned' && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              openAssignTechnicianModal(task, 'reassign')
+                                            }
+                                            className="rounded-lg border border-[#22D3EE]/40 bg-[#22D3EE]/12 px-2.5 py-1 text-[11px] font-medium text-[#22D3EE]"
+                                          >
+                                            Reassign
+                                          </button>
+                                        )}
+                                        {task.status === 'awaiting_review' && (
+                                          <button
+                                            type="button"
+                                            onClick={() => openReviewMaintModal(task, 'approve')}
+                                            className="rounded-lg bg-[#8B5CF6] px-2.5 py-1 text-[11px] font-semibold text-[#F1F5F9]"
+                                          >
+                                            Review
+                                          </button>
+                                        )}
+                                        {canCancel && (
+                                          <button
+                                            type="button"
+                                            onClick={() => openCancelMaintModal(task)}
+                                            className="rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/12 px-2.5 py-1 text-[11px] font-medium text-[#F87171]"
+                                          >
+                                            Cancel
+                                          </button>
+                                        )}
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
+              </Motion.div>
+            ) : activeSection === 'spareParts' ? (
+              /* ============================================================ */
+              /* SPARE-PART REQUESTS SECTION                                  */
+              /* ============================================================ */
+              <Motion.div
+                key="spare-parts-section"
+                initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={prefersReducedMotion ? undefined : { opacity: 0, y: -10 }}
+                transition={{ duration: prefersReducedMotion ? 0 : 0.25 }}
+                className="space-y-6"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div>
+                    <p className="text-sm text-[#94A3B8]">
+                      Review technician spare-part requests, approve quantities, and issue approved
+                      parts from institutional inventory.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectSection('inventory')}
+                      className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-[#111C2E] px-3.5 py-2 text-xs font-medium text-[#F1F5F9] hover:border-[#22D3EE]/50 hover:text-[#22D3EE]"
+                    >
+                      <Boxes className="h-3.5 w-3.5" />
+                      View Inventory Stock
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        fetchAdminSparePartRequests(
+                          {
+                            status: sparePartStatusFilter,
+                            maintenanceTaskId: sparePartTaskFilter,
+                          },
+                          { isRefresh: true, alsoRefreshUnfiltered: true }
+                        );
+                        fetchAdminInventoryItems({ isRefresh: true });
+                      }}
+                      disabled={isLoadingAdminSpareParts || isRefreshingAdminSpareParts}
+                      className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-[#111C2E] px-3.5 py-2 text-xs font-medium text-[#F1F5F9] hover:border-[#22D3EE]/50 hover:text-[#22D3EE] disabled:opacity-60"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${
+                          isRefreshingAdminSpareParts ? 'animate-spin' : ''
+                        }`}
+                      />
+                      Refresh
+                    </button>
+                  </div>
+                </div>
+
+                {/* Summary Cards */}
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                  {[
+                    {
+                      status: 'all',
+                      label: 'Total Requests',
+                      value: adminSparePartSummaryCounts.total,
+                      color: '#F1F5F9',
+                    },
+                    {
+                      status: 'pending',
+                      label: 'Pending Review',
+                      value: adminSparePartSummaryCounts.pending,
+                      color: '#F59E0B',
+                    },
+                    {
+                      status: 'approved',
+                      label: 'Approved',
+                      value: adminSparePartSummaryCounts.approved,
+                      color: '#22D3EE',
+                    },
+                    {
+                      status: 'partially_issued',
+                      label: 'Partially Issued',
+                      value: adminSparePartSummaryCounts.partially_issued,
+                      color: '#8B5CF6',
+                    },
+                    {
+                      status: 'issued',
+                      label: 'Issued',
+                      value: adminSparePartSummaryCounts.issued,
+                      color: '#22C55E',
+                    },
+                    {
+                      status: 'rejected',
+                      label: 'Rejected',
+                      value: adminSparePartSummaryCounts.rejected,
+                      color: '#EF4444',
+                    },
+                  ].map((card) => (
+                    <button
+                      key={card.status}
+                      type="button"
+                      onClick={() =>
+                        setSparePartStatusFilter((prev) =>
+                          card.status === 'all'
+                            ? 'all'
+                            : prev === card.status
+                            ? 'all'
+                            : card.status
+                        )
+                      }
+                      className={`rounded-xl border p-4 text-left transition-colors ${
+                        sparePartStatusFilter === card.status && card.status !== 'all'
+                          ? 'border-[#22D3EE] bg-[#22D3EE]/10'
+                          : 'border-slate-800 bg-[#111C2E]/90 hover:border-slate-700'
+                      }`}
+                    >
+                      <p className="text-[11px] font-medium text-[#94A3B8]">{card.label}</p>
+                      <p
+                        className="mt-1.5 font-display text-2xl font-bold"
+                        style={{ color: card.color }}
+                      >
+                        {card.value}
+                      </p>
+                    </button>
+                  ))}
+                </div>
+
+                {/* Filters Toolbar */}
+                <div className="rounded-2xl border border-slate-800 bg-[#111C2E]/90 p-4 space-y-3">
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
+                    <div className="relative md:col-span-5">
+                      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
+                      <input
+                        type="text"
+                        value={sparePartSearch}
+                        onChange={(e) => setSparePartSearch(e.target.value)}
+                        placeholder="Search by item name, SKU, maintenance task, or reason..."
+                        aria-label="Search spare-part requests"
+                        className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/80 py-2 pl-9 pr-3 text-xs text-[#F1F5F9] placeholder-[#94A3B8]/55 focus:border-[#22D3EE] focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="md:col-span-3">
+                      <select
+                        aria-label="Filter by request status"
+                        value={sparePartStatusFilter}
+                        onChange={(e) => setSparePartStatusFilter(e.target.value)}
+                        className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/80 px-3 py-2 text-xs text-[#F1F5F9] focus:border-[#22D3EE] focus:outline-none"
+                      >
+                        <option value="all">All Statuses</option>
+                        {SPARE_PART_STATUS_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="md:col-span-3">
+                      <select
+                        aria-label="Filter by maintenance task"
+                        value={sparePartTaskFilter}
+                        onChange={(e) => setSparePartTaskFilter(e.target.value)}
+                        className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/80 px-3 py-2 text-xs text-[#F1F5F9] focus:border-[#22D3EE] focus:outline-none"
+                      >
+                        <option value="all">All Maintenance Tasks</option>
+                        {maintenanceTasks.map((t) => (
+                          <option key={t._id} value={t._id}>
+                            {t.title}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="flex items-center justify-end md:col-span-1">
+                      {hasAdminSparePartFilters && (
+                        <button
+                          type="button"
+                          onClick={clearAdminSparePartFilters}
+                          className="inline-flex items-center gap-1 rounded-xl border border-slate-700 px-3 py-2 text-xs text-[#94A3B8] hover:border-[#22D3EE]/50 hover:text-[#22D3EE]"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="text-xs text-[#94A3B8]">
+                    Showing{' '}
+                    <strong className="text-[#F1F5F9]">{filteredAdminSpareParts.length}</strong>{' '}
+                    {filteredAdminSpareParts.length === 1 ? 'request' : 'requests'}
+                  </div>
+                </div>
+
+                {adminSparePartsError && !isLoadingAdminSpareParts && (
+                  <div className="flex items-start gap-2 rounded-xl border border-[#EF4444]/40 bg-[#EF4444]/10 p-3 text-xs text-[#F87171]">
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>{adminSparePartsError}</span>
+                  </div>
+                )}
+
+                {isLoadingAdminSpareParts && !hasFetchedAdminSpareParts ? (
+                  <MaintenanceLoadingSkeleton />
+                ) : isLoadingAdminSpareParts || isRefreshingAdminSpareParts ? (
+                  <div className="space-y-3 py-2">
+                    {Array.from({ length: 3 }).map((_, idx) => (
+                      <div key={idx} className="h-24 animate-pulse rounded-xl bg-slate-800/70" />
+                    ))}
+                  </div>
+                ) : filteredAdminSpareParts.length === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-slate-800 bg-[#111C2E]/70 p-12 text-center">
+                    <ClipboardCheck className="mx-auto h-10 w-10 text-[#94A3B8]/60" />
+                    <h2 className="mt-3 font-display text-base font-semibold text-[#F1F5F9]">
+                      No Spare-Part Requests Found
+                    </h2>
+                    <p className="mt-1 text-xs text-[#94A3B8]">
+                      {hasAdminSparePartFilters
+                        ? 'No requests match your current filters.'
+                        : 'Technician spare-part requests will appear here for review and issuance.'}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {filteredAdminSpareParts.map((req) => {
+                      const itemObj =
+                        req.inventoryItemId && typeof req.inventoryItemId === 'object'
+                          ? req.inventoryItemId
+                          : null;
+                      const liveInvItem = itemObj?._id
+                        ? inventoryByIdMap.get(itemObj._id) || itemObj
+                        : null;
+                      const taskObj =
+                        req.maintenanceTaskId && typeof req.maintenanceTaskId === 'object'
+                          ? req.maintenanceTaskId
+                          : null;
+                      const requesterName = getMaintActorDisplayName(req.requestedBy);
+                      const requesterRole =
+                        req.requestedBy && typeof req.requestedBy === 'object'
+                          ? formatRoleLabel(req.requestedBy.role || 'technician')
+                          : 'Technician';
+                      const statusBadge = SPARE_PART_STATUS_BADGE_MAP[req.status] || {
+                        label: req.status || 'Unknown',
+                        className: 'bg-slate-700/45 text-slate-300 border-slate-600/60',
+                      };
+                      const unitLabel = liveInvItem?.unit ? ` ${liveInvItem.unit}` : '';
+                      const remainingApproved = Math.max(
+                        (req.quantityApproved ?? 0) - (req.quantityIssued ?? 0),
+                        0
+                      );
+                      const canReview = req.status === 'pending';
+                      const canIssue =
+                        (req.status === 'approved' || req.status === 'partially_issued') &&
+                        remainingApproved > 0;
+
+                      return (
+                        <div
+                          key={req._id}
+                          className="rounded-2xl border border-slate-800 bg-[#111C2E]/90 p-5 space-y-3"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <h3 className="font-display text-base font-bold text-[#F1F5F9]">
+                                  {liveInvItem?.name || 'Inventory Item'}
+                                </h3>
+                                {liveInvItem?.sku && (
+                                  <span className="font-mono-tech text-xs text-[#22D3EE]">
+                                    {liveInvItem.sku}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs text-[#94A3B8]">
+                                Task:{' '}
+                                <span className="font-medium text-[#F1F5F9]">
+                                  {taskObj?.title || 'Maintenance Task'}
+                                </span>
+                                {' • '}
+                                Requested by:{' '}
+                                <span className="font-medium text-[#F1F5F9]">
+                                  {requesterName || requesterRole}
+                                </span>
+                              </p>
+                            </div>
+
+                            <span
+                              className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${statusBadge.className}`}
+                            >
+                              {statusBadge.label}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-4 rounded-xl border border-slate-800/80 bg-[#080F1C]/75 px-3.5 py-2.5 text-xs">
+                            <span className="text-[#94A3B8]">
+                              Requested:{' '}
+                              <strong className="font-mono-tech text-[#F1F5F9]">
+                                {req.quantityRequested}
+                                {unitLabel}
+                              </strong>
+                            </span>
+                            {(req.status !== 'pending' || (req.quantityApproved ?? 0) > 0) && (
+                              <span className="text-[#94A3B8]">
+                                Approved:{' '}
+                                <strong className="font-mono-tech text-[#22D3EE]">
+                                  {req.quantityApproved ?? 0}
+                                  {unitLabel}
+                                </strong>
+                              </span>
+                            )}
+                            {(req.quantityIssued > 0 ||
+                              req.status === 'issued' ||
+                              req.status === 'partially_issued') && (
+                              <span className="text-[#94A3B8]">
+                                Issued:{' '}
+                                <strong className="font-mono-tech text-[#4ADE80]">
+                                  {req.quantityIssued ?? 0}
+                                  {unitLabel}
+                                </strong>
+                              </span>
+                            )}
+                            {(req.status === 'approved' || req.status === 'partially_issued') && (
+                              <span className="text-[#94A3B8]">
+                                Remaining to Issue:{' '}
+                                <strong className="font-mono-tech text-[#A78BFA]">
+                                  {remainingApproved}
+                                  {unitLabel}
+                                </strong>
+                              </span>
+                            )}
+                            {typeof liveInvItem?.quantity === 'number' && (
+                              <span className="ml-auto font-mono-tech text-[11px] text-[#94A3B8]">
+                                Inventory Stock: {liveInvItem.quantity}
+                                {unitLabel}
+                              </span>
+                            )}
+                          </div>
+
+                          <p className="text-xs leading-relaxed text-[#94A3B8]">
+                            <span className="font-semibold text-[#F1F5F9]">Reason: </span>
+                            {req.reason}
+                          </p>
+
+                          {req.reviewNotes && (
+                            <div className="rounded-xl border border-slate-800 bg-[#080F1C]/75 p-3 text-xs text-[#94A3B8]">
+                              <strong className="text-[#F1F5F9]">Review Notes: </strong>
+                              {req.reviewNotes}
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/80 pt-3">
+                            <span className="font-mono-tech text-[11px] text-[#94A3B8]">
+                              Requested: {formatTimestampInTimezone(req.createdAt, adminCollegeTimezone)}
+                              {req.issuedAt
+                                ? ` • Last Issued: ${formatTimestampInTimezone(
+                                    req.issuedAt,
+                                    adminCollegeTimezone
+                                  )}`
+                                : ''}
+                            </span>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              {canReview && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => openReviewSparePartModal(req, 'rejected')}
+                                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/15 px-3 py-1.5 text-xs font-semibold text-[#F87171] hover:bg-[#EF4444]/25"
+                                  >
+                                    <XCircle className="h-3.5 w-3.5" />
+                                    Reject
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => openReviewSparePartModal(req, 'approved')}
+                                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#22C55E] px-3 py-1.5 text-xs font-semibold text-[#080F1C] hover:bg-[#4ADE80]"
+                                  >
+                                    <CheckCircle2 className="h-3.5 w-3.5" />
+                                    Approve
+                                  </button>
+                                </>
+                              )}
+
+                              {canIssue && (
+                                <button
+                                  type="button"
+                                  onClick={() => openIssueSparePartModal(req)}
+                                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#22D3EE] px-3 py-1.5 text-xs font-semibold text-[#080F1C] hover:bg-[#38BDF8]"
+                                >
+                                  <Send className="h-3.5 w-3.5" />
+                                  Issue Parts
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </Motion.div>
+            ) : activeSection === 'inventory' ? (
+              /* ============================================================ */
+              /* INVENTORY SECTION (READ-ONLY STOCK REFLECTION)               */
+              /* ============================================================ */
+              <Motion.div
+                key="inventory-section"
+                initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={prefersReducedMotion ? undefined : { opacity: 0, y: -10 }}
+                transition={{ duration: prefersReducedMotion ? 0 : 0.25 }}
+                className="space-y-6"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div>
+                    <p className="text-sm text-[#94A3B8]">
+                      Live institutional inventory stock quantities. Stock deductions are handled
+                      automatically by the backend when approved spare parts are issued.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => fetchAdminInventoryItems({ isRefresh: true })}
+                    disabled={isLoadingInventory || isRefreshingInventory}
+                    className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-[#111C2E] px-4 py-2 text-xs font-medium text-[#F1F5F9] hover:border-[#22D3EE]/50 hover:text-[#22D3EE] disabled:opacity-60"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${isRefreshingInventory ? 'animate-spin' : ''}`}
+                    />
+                    Refresh Stock
+                  </button>
+                </div>
+
+                {/* Summary Cards */}
+                <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+                  {[
+                    {
+                      label: 'Total Items',
+                      value: inventorySummaryCounts.total,
+                      color: '#F1F5F9',
+                    },
+                    {
+                      label: 'Active Items',
+                      value: inventorySummaryCounts.active,
+                      color: '#14B8A6',
+                    },
+                    {
+                      label: 'Low Stock Alerts',
+                      value: inventorySummaryCounts.lowStock,
+                      color: '#F59E0B',
+                    },
+                    {
+                      label: 'Inactive Items',
+                      value: inventorySummaryCounts.inactive,
+                      color: '#94A3B8',
+                    },
+                  ].map((card) => (
+                    <div
+                      key={card.label}
+                      className="rounded-xl border border-slate-800/90 bg-[#111C2E]/90 p-4"
+                    >
+                      <span className="text-xs font-medium text-[#94A3B8]">{card.label}</span>
+                      <p
+                        className="mt-2 font-display text-2xl font-bold"
+                        style={{ color: card.color }}
+                      >
+                        {card.value}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Search & Filters */}
+                <div className="rounded-2xl border border-slate-800 bg-[#111C2E]/90 p-4 space-y-3">
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-12 items-center">
+                    <div className="relative md:col-span-5">
+                      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
+                      <input
+                        type="text"
+                        value={invSearch}
+                        onChange={(e) => setInvSearch(e.target.value)}
+                        placeholder="Search by item name, SKU, manufacturer, or location..."
+                        aria-label="Search inventory items"
+                        className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/80 py-2 pl-9 pr-3 text-xs text-[#F1F5F9] placeholder-[#94A3B8]/55 focus:border-[#22D3EE] focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="md:col-span-3">
+                      <select
+                        aria-label="Filter by inventory category"
+                        value={invCategoryFilter}
+                        onChange={(e) => setInvCategoryFilter(e.target.value)}
+                        className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/80 px-3 py-2 text-xs text-[#F1F5F9] focus:border-[#22D3EE] focus:outline-none"
+                      >
+                        <option value="all">All Categories</option>
+                        {INVENTORY_CATEGORY_OPTIONS.map((cat) => (
+                          <option key={cat.value} value={cat.value}>
+                            {cat.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="md:col-span-2">
+                      <select
+                        aria-label="Filter by active status"
+                        value={invStatusFilter}
+                        onChange={(e) => setInvStatusFilter(e.target.value)}
+                        className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/80 px-3 py-2 text-xs text-[#F1F5F9] focus:border-[#22D3EE] focus:outline-none"
+                      >
+                        <option value="all">All Statuses</option>
+                        <option value="active">Active Only</option>
+                        <option value="inactive">Inactive Only</option>
+                      </select>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 md:col-span-2">
+                      <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[#F1F5F9]">
+                        <input
+                          type="checkbox"
+                          checked={invLowStockOnly}
+                          onChange={(e) => setInvLowStockOnly(e.target.checked)}
+                          className="h-4 w-4 rounded border-slate-600 bg-[#080F1C] text-[#22D3EE]"
+                        />
+                        Low stock
+                      </label>
+                      {hasInventoryFilters && (
+                        <button
+                          type="button"
+                          onClick={clearInventoryFilters}
+                          className="text-xs text-[#22D3EE] hover:underline"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {inventoryFetchError && (
+                  <div className="flex items-start gap-2 rounded-xl border border-[#EF4444]/40 bg-[#EF4444]/10 p-3 text-xs text-[#F87171]">
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>{inventoryFetchError}</span>
+                  </div>
+                )}
+
+                {isLoadingInventory && !hasFetchedInventory ? (
+                  <MaintenanceLoadingSkeleton />
+                ) : filteredInventoryItems.length === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-slate-800 bg-[#111C2E]/70 p-12 text-center">
+                    <Boxes className="mx-auto h-10 w-10 text-[#94A3B8]/60" />
+                    <h2 className="mt-3 font-display text-base font-semibold text-[#F1F5F9]">
+                      No Inventory Items Found
+                    </h2>
+                    <p className="mt-1 text-xs text-[#94A3B8]">
+                      {hasInventoryFilters
+                        ? 'No inventory items match your active filters.'
+                        : 'No inventory items are currently recorded for this institution.'}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="rounded-2xl border border-slate-800/90 bg-[#111C2E]/90 p-5 overflow-x-auto">
+                    <table className="w-full min-w-[840px] text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-800 font-mono-tech text-[11px] uppercase text-[#94A3B8]">
+                          <th className="pb-3 pr-4">Item Name</th>
+                          <th className="pb-3 pr-4">SKU</th>
+                          <th className="pb-3 pr-4">Category</th>
+                          <th className="pb-3 pr-4">Current Stock</th>
+                          <th className="pb-3 pr-4">Min. Level</th>
+                          <th className="pb-3 pr-4">Storage Location</th>
+                          <th className="pb-3">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/75">
+                        {filteredInventoryItems.map((item) => {
+                          const isLow = (item.quantity ?? 0) <= (item.minimumStockLevel ?? 0);
+                          return (
+                            <tr key={item._id} className="hover:bg-[#080F1C]/50">
+                              <td className="py-3.5 pr-4">
+                                <p className="font-semibold text-[#F1F5F9]">{item.name}</p>
+                                {item.manufacturer && (
+                                  <span className="text-[11px] text-[#94A3B8]">
+                                    {item.manufacturer}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-3.5 pr-4 font-mono-tech text-[#22D3EE]">
+                                {item.sku}
+                              </td>
+                              <td className="py-3.5 pr-4 text-[#94A3B8]">
+                                {INVENTORY_CATEGORY_LABELS[item.category] || item.category}
+                              </td>
+                              <td className="py-3.5 pr-4">
+                                <span
+                                  className={`font-mono-tech font-semibold ${
+                                    isLow ? 'text-[#FBBF24]' : 'text-[#4ADE80]'
+                                  }`}
+                                >
+                                  {item.quantity ?? 0} {item.unit}
+                                </span>
+                                {isLow && item.isActive && (
+                                  <span className="ml-2 rounded-full border border-[#F59E0B]/40 bg-[#F59E0B]/15 px-2 py-0.5 text-[10px] text-[#FBBF24]">
+                                    Low
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-3.5 pr-4 font-mono-tech text-[#94A3B8]">
+                                {item.minimumStockLevel ?? 0} {item.unit}
+                              </td>
+                              <td className="py-3.5 pr-4 text-[#94A3B8]">
+                                {item.storageLocation || '—'}
+                              </td>
+                              <td className="py-3.5">
+                                <span
+                                  className={`rounded-full border px-2.5 py-0.5 text-[10px] font-medium ${
+                                    item.isActive
+                                      ? 'border-[#14B8A6]/40 bg-[#14B8A6]/15 text-[#2DD4BF]'
+                                      : 'border-slate-700 bg-slate-800/70 text-[#94A3B8]'
+                                  }`}
+                                >
+                                  {item.isActive ? 'Active' : 'Inactive'}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </Motion.div>
+            ) : activeSection === 'procurement' ? (
+              /* ============================================================ */
+              /* PROCUREMENT REQUESTS SECTION (ADMINISTRATOR)                 */
+              /* ============================================================ */
+              <Motion.div
+                key="procurement-section"
+                initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={prefersReducedMotion ? undefined : { opacity: 0, y: -10 }}
+                transition={{ duration: prefersReducedMotion ? 0 : 0.25 }}
+                className="space-y-6"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div>
+                    <p className="text-sm text-[#94A3B8]">
+                      Review lab assistant procurement requests, approve replenishment quantities,
+                      and record received stock into institutional inventory.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectSection('inventory')}
+                      className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-[#111C2E] px-3.5 py-2 text-xs font-medium text-[#F1F5F9] hover:border-[#22D3EE]/50 hover:text-[#22D3EE]"
+                    >
+                      <Boxes className="h-3.5 w-3.5" />
+                      View Inventory Stock
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        fetchAdminProcurementRequests(
+                          { status: procurementStatusFilter },
+                          { isRefresh: true, alsoRefreshUnfiltered: true }
+                        );
+                        fetchAdminInventoryItems({ isRefresh: true });
+                        fetchAdminLowStockItems();
+                      }}
+                      disabled={isLoadingAdminProcurements || isRefreshingAdminProcurements}
+                      className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-[#111C2E] px-3.5 py-2 text-xs font-medium text-[#F1F5F9] hover:border-[#22D3EE]/50 hover:text-[#22D3EE] disabled:opacity-60"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${
+                          isRefreshingAdminProcurements ? 'animate-spin' : ''
+                        }`}
+                      />
+                      Refresh
+                    </button>
+                  </div>
+                </div>
+
+                {adminLowStockItems.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-4 py-3 text-xs">
+                    <div className="flex items-center gap-2 text-[#FBBF24]">
+                      <AlertTriangle className="h-4 w-4 shrink-0" />
+                      <span>
+                        <strong>{adminLowStockItems.length}</strong> active inventory{' '}
+                        {adminLowStockItems.length === 1 ? 'item is' : 'items are'} currently at or
+                        below minimum stock levels.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInvLowStockOnly(true);
+                        handleSelectSection('inventory');
+                      }}
+                      className="font-semibold text-[#FBBF24] hover:underline"
+                    >
+                      Inspect Low-Stock Items
+                    </button>
+                  </div>
+                )}
+
+                {/* Summary Cards */}
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-7">
+                  {[
+                    {
+                      status: 'all',
+                      label: 'Total Requests',
+                      value: adminProcurementSummaryCounts.total,
+                      color: '#F1F5F9',
+                    },
+                    {
+                      status: 'pending',
+                      label: 'Pending',
+                      value: adminProcurementSummaryCounts.pending,
+                      color: '#F59E0B',
+                    },
+                    {
+                      status: 'approved',
+                      label: 'Approved',
+                      value: adminProcurementSummaryCounts.approved,
+                      color: '#22D3EE',
+                    },
+                    {
+                      status: 'ordered',
+                      label: 'Ordered',
+                      value: adminProcurementSummaryCounts.ordered,
+                      color: '#38BDF8',
+                    },
+                    {
+                      status: 'partially_received',
+                      label: 'Part. Received',
+                      value: adminProcurementSummaryCounts.partially_received,
+                      color: '#8B5CF6',
+                    },
+                    {
+                      status: 'received',
+                      label: 'Received',
+                      value: adminProcurementSummaryCounts.received,
+                      color: '#22C55E',
+                    },
+                    {
+                      status: 'rejected',
+                      label: 'Rejected',
+                      value: adminProcurementSummaryCounts.rejected,
+                      color: '#EF4444',
+                    },
+                  ].map((card) => (
+                    <button
+                      key={card.status}
+                      type="button"
+                      onClick={() =>
+                        setProcurementStatusFilter((prev) =>
+                          card.status === 'all'
+                            ? 'all'
+                            : prev === card.status
+                            ? 'all'
+                            : card.status
+                        )
+                      }
+                      className={`rounded-xl border p-3.5 text-left transition-colors ${
+                        procurementStatusFilter === card.status && card.status !== 'all'
+                          ? 'border-[#22D3EE] bg-[#22D3EE]/10'
+                          : 'border-slate-800 bg-[#111C2E]/90 hover:border-slate-700'
+                      }`}
+                    >
+                      <p className="text-[11px] font-medium text-[#94A3B8]">{card.label}</p>
+                      <p
+                        className="mt-1.5 font-display text-2xl font-bold"
+                        style={{ color: card.color }}
+                      >
+                        {card.value}
+                      </p>
+                    </button>
+                  ))}
+                </div>
+
+                {/* Filters Toolbar */}
+                <div className="rounded-2xl border border-slate-800 bg-[#111C2E]/90 p-4 space-y-3">
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
+                    <div className="relative md:col-span-7">
+                      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
+                      <input
+                        type="text"
+                        value={procurementSearch}
+                        onChange={(e) => setProcurementSearch(e.target.value)}
+                        placeholder="Search by item name, SKU, lab assistant, reason, or review notes..."
+                        aria-label="Search procurement requests"
+                        className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/80 py-2 pl-9 pr-3 text-xs text-[#F1F5F9] placeholder-[#94A3B8]/55 focus:border-[#22D3EE] focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="md:col-span-3">
+                      <select
+                        aria-label="Filter procurement requests by status"
+                        value={procurementStatusFilter}
+                        onChange={(e) => setProcurementStatusFilter(e.target.value)}
+                        className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/80 px-3 py-2 text-xs text-[#F1F5F9] focus:border-[#22D3EE] focus:outline-none"
+                      >
+                        <option value="all">All Statuses</option>
+                        {PROCUREMENT_STATUS_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="flex items-center justify-end md:col-span-2">
+                      {hasAdminProcurementFilters && (
+                        <button
+                          type="button"
+                          onClick={clearAdminProcurementFilters}
+                          className="inline-flex items-center gap-1 rounded-xl border border-slate-700 px-3 py-2 text-xs text-[#94A3B8] hover:border-[#22D3EE]/50 hover:text-[#22D3EE]"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="text-xs text-[#94A3B8]">
+                    Showing{' '}
+                    <strong className="text-[#F1F5F9]">
+                      {filteredAdminProcurements.length}
+                    </strong>{' '}
+                    {filteredAdminProcurements.length === 1 ? 'request' : 'requests'}
+                  </div>
+                </div>
+
+                {adminProcurementsError && !isLoadingAdminProcurements && (
+                  <div className="flex items-start gap-2 rounded-xl border border-[#EF4444]/40 bg-[#EF4444]/10 p-3 text-xs text-[#F87171]">
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>{adminProcurementsError}</span>
+                  </div>
+                )}
+
+                {isLoadingAdminProcurements && !hasFetchedAdminProcurements ? (
+                  <MaintenanceLoadingSkeleton />
+                ) : isLoadingAdminProcurements || isRefreshingAdminProcurements ? (
+                  <div className="space-y-3 py-2">
+                    {Array.from({ length: 3 }).map((_, idx) => (
+                      <div key={idx} className="h-24 animate-pulse rounded-xl bg-slate-800/70" />
+                    ))}
+                  </div>
+                ) : filteredAdminProcurements.length === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-slate-800 bg-[#111C2E]/70 p-12 text-center">
+                    <ShoppingCart className="mx-auto h-10 w-10 text-[#94A3B8]/60" />
+                    <h2 className="mt-3 font-display text-base font-semibold text-[#F1F5F9]">
+                      No Procurement Requests Found
+                    </h2>
+                    <p className="mt-1 text-xs text-[#94A3B8]">
+                      {hasAdminProcurementFilters
+                        ? 'No procurement requests match your current filters.'
+                        : 'Lab assistant replenishment requests will appear here for approval and stock receiving.'}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {filteredAdminProcurements.map((req) => {
+                      const itemObj =
+                        req.inventoryItemId && typeof req.inventoryItemId === 'object'
+                          ? req.inventoryItemId
+                          : null;
+                      const liveInvItem = itemObj?._id
+                        ? inventoryByIdMap.get(itemObj._id) || itemObj
+                        : itemObj;
+                      const requesterName = getMaintActorDisplayName(req.requestedBy);
+                      const requesterRole =
+                        req.requestedBy && typeof req.requestedBy === 'object'
+                          ? formatRoleLabel(req.requestedBy.role || 'lab_assistant')
+                          : 'Lab Assistant';
+                      const statusBadge = PROCUREMENT_STATUS_BADGE_MAP[req.status] || {
+                        label: req.status || 'Unknown',
+                        className: 'bg-slate-700/45 text-slate-300 border-slate-600/60',
+                      };
+                      const unitLabel = liveInvItem?.unit ? ` ${liveInvItem.unit}` : '';
+                      const categoryLabel = liveInvItem?.category
+                        ? INVENTORY_CATEGORY_LABELS[liveInvItem.category] || liveInvItem.category
+                        : null;
+                      const remainingApproved = Math.max(
+                        (req.quantityApproved ?? 0) - (req.quantityReceived ?? 0),
+                        0
+                      );
+                      const canReview = req.status === 'pending';
+                      const canReceive =
+                        ['approved', 'ordered', 'partially_received'].includes(req.status) &&
+                        remainingApproved > 0;
+
+                      return (
+                        <div
+                          key={req._id}
+                          className="rounded-2xl border border-slate-800 bg-[#111C2E]/90 p-5 space-y-3"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <h3 className="font-display text-base font-bold text-[#F1F5F9]">
+                                  {liveInvItem?.name || 'Inventory Item'}
+                                </h3>
+                                {liveInvItem?.sku && (
+                                  <span className="font-mono-tech text-xs text-[#22D3EE]">
+                                    {liveInvItem.sku}
+                                  </span>
+                                )}
+                                {categoryLabel && (
+                                  <span className="rounded-md border border-slate-700 bg-[#080F1C]/80 px-2 py-0.5 text-[11px] text-[#94A3B8]">
+                                    {categoryLabel}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs text-[#94A3B8]">
+                                Requested by:{' '}
+                                <span className="font-medium text-[#F1F5F9]">
+                                  {requesterName
+                                    ? `${requesterName} (${requesterRole})`
+                                    : requesterRole}
+                                </span>
+                              </p>
+                            </div>
+
+                            <span
+                              className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${statusBadge.className}`}
+                            >
+                              {statusBadge.label}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-4 rounded-xl border border-slate-800/80 bg-[#080F1C]/75 px-3.5 py-2.5 text-xs">
+                            <span className="text-[#94A3B8]">
+                              Requested:{' '}
+                              <strong className="font-mono-tech text-[#F1F5F9]">
+                                {req.quantityRequested}
+                                {unitLabel}
+                              </strong>
+                            </span>
+                            <span className="text-[#94A3B8]">
+                              Approved:{' '}
+                              <strong className="font-mono-tech text-[#22D3EE]">
+                                {req.status === 'pending' && !(req.quantityApproved > 0)
+                                  ? 'Pending'
+                                  : `${req.quantityApproved ?? 0}${unitLabel}`}
+                              </strong>
+                            </span>
+                            <span className="text-[#94A3B8]">
+                              Received:{' '}
+                              <strong className="font-mono-tech text-[#4ADE80]">
+                                {req.quantityReceived ?? 0}
+                                {unitLabel}
+                              </strong>
+                            </span>
+                            {['approved', 'ordered', 'partially_received'].includes(req.status) && (
+                              <span className="text-[#94A3B8]">
+                                Remaining:{' '}
+                                <strong className="font-mono-tech text-[#A78BFA]">
+                                  {remainingApproved}
+                                  {unitLabel}
+                                </strong>
+                              </span>
+                            )}
+                            {typeof liveInvItem?.quantity === 'number' && (
+                              <span className="ml-auto font-mono-tech text-[11px] text-[#94A3B8]">
+                                Current Stock: {liveInvItem.quantity}
+                                {unitLabel}
+                              </span>
+                            )}
+                          </div>
+
+                          <p className="text-xs leading-relaxed text-[#94A3B8]">
+                            <span className="font-semibold text-[#F1F5F9]">Reason: </span>
+                            {req.reason}
+                          </p>
+
+                          {req.reviewNotes && (
+                            <div className="rounded-xl border border-slate-800 bg-[#080F1C]/75 p-3 text-xs text-[#94A3B8]">
+                              <strong className="text-[#F1F5F9]">Review Notes: </strong>
+                              {req.reviewNotes}
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/80 pt-3">
+                            <span className="font-mono-tech text-[11px] text-[#94A3B8]">
+                              Created:{' '}
+                              {formatTimestampInTimezone(req.createdAt, adminCollegeTimezone)}
+                              {req.reviewedAt
+                                ? ` • Reviewed: ${formatTimestampInTimezone(
+                                    req.reviewedAt,
+                                    adminCollegeTimezone
+                                  )}`
+                                : ''}
+                            </span>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              {canReview && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => openReviewProcurementModal(req, 'rejected')}
+                                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/15 px-3 py-1.5 text-xs font-semibold text-[#F87171] hover:bg-[#EF4444]/25"
+                                  >
+                                    <XCircle className="h-3.5 w-3.5" />
+                                    Reject
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => openReviewProcurementModal(req, 'approved')}
+                                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#22C55E] px-3 py-1.5 text-xs font-semibold text-[#080F1C] hover:bg-[#4ADE80]"
+                                  >
+                                    <CheckCircle2 className="h-3.5 w-3.5" />
+                                    Approve
+                                  </button>
+                                </>
+                              )}
+
+                              {canReceive && (
+                                <button
+                                  type="button"
+                                  onClick={() => openReceiveStockModal(req)}
+                                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#22D3EE] px-3 py-1.5 text-xs font-semibold text-[#080F1C] hover:bg-[#38BDF8]"
+                                >
+                                  <Boxes className="h-3.5 w-3.5" />
+                                  Receive Stock
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </Motion.div>
             ) : activeSection !== 'students' ? (
               <ComingSoonSection
                 section={activeSectionMeta}
@@ -11058,6 +13469,1395 @@ export default function AdminDashboard() {
                   </div>
                 </>
               ) : null}
+            </Motion.div>
+          </Motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ==================================================================== */}
+      {/* Create Maintenance Task Modal                                        */}
+      {/* ==================================================================== */}
+      <AnimatePresence>
+        {createMaintModalOpen && (
+          <Motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => !isCreatingMaint && setCreateMaintModalOpen(false)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm overflow-y-auto"
+          >
+            <Motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 12 }}
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="create-maint-task-title"
+              className="my-auto max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-700/80 bg-[#111C2E] p-6 shadow-2xl"
+            >
+              <form onSubmit={handleCreateMaintenanceSubmit} className="space-y-4">
+                <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-4">
+                  <div className="flex items-center gap-3">
+                    <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#22D3EE]/40 bg-[#22D3EE]/12 text-[#22D3EE]">
+                      <Wrench className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <h2
+                        id="create-maint-task-title"
+                        className="font-display text-lg font-bold text-[#F1F5F9]"
+                      >
+                        Create Maintenance Task
+                      </h2>
+                      <p className="text-xs text-[#94A3B8]">
+                        Schedule corrective repair or preventive inspection
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isCreatingMaint}
+                    onClick={() => setCreateMaintModalOpen(false)}
+                    className="rounded-lg p-1.5 text-[#94A3B8] hover:text-[#F1F5F9]"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                {maintFormSubmitError && (
+                  <div className="flex items-start gap-2 rounded-xl border border-[#EF4444]/40 bg-[#EF4444]/10 p-3 text-xs text-[#F87171]">
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>{maintFormSubmitError}</span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="maint-type-select"
+                      className="mb-1.5 block text-xs font-medium text-[#F1F5F9]"
+                    >
+                      Maintenance Type <span className="text-[#F87171]">*</span>
+                    </label>
+                    <select
+                      id="maint-type-select"
+                      value={maintForm.maintenanceType}
+                      onChange={(e) => handleMaintFormChange('maintenanceType', e.target.value)}
+                      className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/85 px-3 py-2.5 text-sm text-[#F1F5F9] focus:border-[#22D3EE] focus:outline-none"
+                    >
+                      <option value="corrective">Corrective (Fault Linked)</option>
+                      <option value="preventive">Preventive (Operational Asset)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="maint-priority-select"
+                      className="mb-1.5 block text-xs font-medium text-[#F1F5F9]"
+                    >
+                      Priority
+                    </label>
+                    <select
+                      id="maint-priority-select"
+                      value={maintForm.priority}
+                      onChange={(e) => handleMaintFormChange('priority', e.target.value)}
+                      className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/85 px-3 py-2.5 text-sm text-[#F1F5F9] focus:border-[#22D3EE] focus:outline-none"
+                    >
+                      {MAINTENANCE_PRIORITY_OPTIONS.map((p) => (
+                        <option key={p.value} value={p.value}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="maint-equipment-select"
+                    className="mb-1.5 block text-xs font-medium text-[#F1F5F9]"
+                  >
+                    Select Equipment <span className="text-[#F87171]">*</span>
+                  </label>
+                  <select
+                    id="maint-equipment-select"
+                    value={maintForm.equipmentId}
+                    onChange={(e) => handleMaintFormChange('equipmentId', e.target.value)}
+                    className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/85 px-3 py-2.5 text-sm text-[#F1F5F9] focus:border-[#22D3EE] focus:outline-none"
+                  >
+                    <option value="">Choose eligible equipment...</option>
+                    {eligibleEquipmentForMaintenance.map((eq) => (
+                      <option key={eq._id} value={eq._id}>
+                        {eq.name} ({eq.assetCode}) — {formatEquipmentStatusLabel(eq.status)}
+                      </option>
+                    ))}
+                  </select>
+                  {maintFormErrors.equipmentId && (
+                    <p className="mt-1 text-xs text-[#F87171]">{maintFormErrors.equipmentId}</p>
+                  )}
+                </div>
+
+                {maintForm.maintenanceType === 'corrective' ? (
+                  <div className="rounded-xl border border-slate-800 bg-[#080F1C]/75 p-4 space-y-2.5">
+                    <span className="block text-xs font-semibold text-[#F1F5F9]">
+                      Verified Fault Reports ({selectedFaultIds.length}/50 selected)
+                    </span>
+                    {!maintForm.equipmentId ? (
+                      <p className="text-xs text-[#94A3B8]">
+                        Select equipment to load verified fault reports.
+                      </p>
+                    ) : isLoadingEligibleFaults ? (
+                      <p className="text-xs text-[#94A3B8]">Loading verified fault reports...</p>
+                    ) : eligibleFaultsError ? (
+                      <p className="text-xs text-[#F87171]">{eligibleFaultsError}</p>
+                    ) : eligibleFaults.length === 0 ? (
+                      <p className="text-xs text-[#94A3B8]">
+                        No verified fault reports available for this equipment.
+                      </p>
+                    ) : (
+                      <div className="max-h-40 space-y-2 overflow-y-auto pr-1">
+                        {eligibleFaults.map((fr) => (
+                          <label
+                            key={fr._id}
+                            className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-slate-800 bg-[#111C2E]/80 p-2.5 text-xs"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={selectedFaultIds.includes(fr._id)}
+                              onChange={() => toggleFaultSelection(fr._id)}
+                              className="mt-0.5 rounded border-slate-600"
+                            />
+                            <div className="min-w-0">
+                              <p className="font-semibold text-[#F1F5F9]">{fr.title}</p>
+                              <p className="text-[11px] text-[#94A3B8] capitalize">
+                                {fr.category} • Verified: {fr.verifiedSeverity || fr.reportedSeverity}
+                              </p>
+                            </div>
+                          </label>
+                        ))}
+                      </div>
+                    )}
+                    {maintFormErrors.faultReportIds && (
+                      <p className="text-xs text-[#F87171]">{maintFormErrors.faultReportIds}</p>
+                    )}
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-[#22D3EE]/30 bg-[#080F1C]/75 p-3 text-xs text-[#94A3B8]">
+                    Preventive maintenance requires operational equipment and cannot link fault
+                    reports. The backend checks for confirmed faults and active maintenance.
+                  </div>
+                )}
+
+                <div>
+                  <label
+                    htmlFor="maint-title-input"
+                    className="mb-1.5 block text-xs font-medium text-[#F1F5F9]"
+                  >
+                    Task Title <span className="text-[#F87171]">*</span>
+                  </label>
+                  <input
+                    id="maint-title-input"
+                    type="text"
+                    value={maintForm.title}
+                    onChange={(e) => handleMaintFormChange('title', e.target.value)}
+                    placeholder="Title (5–150 characters)..."
+                    className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/85 px-3.5 py-2.5 text-sm text-[#F1F5F9] focus:border-[#22D3EE] focus:outline-none"
+                  />
+                  {maintFormErrors.title && (
+                    <p className="mt-1 text-xs text-[#F87171]">{maintFormErrors.title}</p>
+                  )}
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="maint-desc-input"
+                    className="mb-1.5 block text-xs font-medium text-[#F1F5F9]"
+                  >
+                    Description <span className="text-[#F87171]">*</span>
+                  </label>
+                  <textarea
+                    id="maint-desc-input"
+                    rows={3}
+                    value={maintForm.description}
+                    onChange={(e) => handleMaintFormChange('description', e.target.value)}
+                    placeholder="Detailed maintenance instructions (10–2000 characters)..."
+                    className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/85 px-3.5 py-2 text-sm text-[#F1F5F9] focus:border-[#22D3EE] focus:outline-none"
+                  />
+                  {maintFormErrors.description && (
+                    <p className="mt-1 text-xs text-[#F87171]">{maintFormErrors.description}</p>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="maint-due-date"
+                      className="mb-1.5 block text-xs font-medium text-[#F1F5F9]"
+                    >
+                      Optional Due Date ({adminCollegeTimezone})
+                    </label>
+                    <input
+                      id="maint-due-date"
+                      type="date"
+                      value={maintForm.dueDateYmd}
+                      onChange={(e) => handleMaintFormChange('dueDateYmd', e.target.value)}
+                      className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/85 px-3 py-2 text-xs text-[#F1F5F9]"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="maint-due-time"
+                      className="mb-1.5 block text-xs font-medium text-[#F1F5F9]"
+                    >
+                      Due Time
+                    </label>
+                    <input
+                      id="maint-due-time"
+                      type="time"
+                      disabled={!maintForm.dueDateYmd}
+                      value={maintForm.dueTimeHm}
+                      onChange={(e) => handleMaintFormChange('dueTimeHm', e.target.value)}
+                      className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/85 px-3 py-2 text-xs text-[#F1F5F9] disabled:opacity-50"
+                    />
+                  </div>
+                </div>
+                {maintFormErrors.dueDate && (
+                  <p className="text-xs text-[#F87171]">{maintFormErrors.dueDate}</p>
+                )}
+
+                <div className="flex justify-end gap-3 pt-2">
+                  <button
+                    type="button"
+                    disabled={isCreatingMaint}
+                    onClick={() => setCreateMaintModalOpen(false)}
+                    className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-[#F1F5F9]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isCreatingMaint}
+                    className="inline-flex items-center gap-2 rounded-xl bg-[#22D3EE] px-4 py-2 text-xs font-semibold text-[#080F1C] disabled:opacity-60"
+                  >
+                    {isCreatingMaint && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    {isCreatingMaint ? 'Creating...' : 'Create Task'}
+                  </button>
+                </div>
+              </form>
+            </Motion.div>
+          </Motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ==================================================================== */}
+      {/* Assign / Reassign Technician Modal                                   */}
+      {/* ==================================================================== */}
+      <AnimatePresence>
+        {assignModalState && (
+          <Motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => !isAssigningTech && setAssignModalState(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          >
+            <Motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 12 }}
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              className="w-full max-w-lg rounded-2xl border border-slate-700/80 bg-[#111C2E] p-6 shadow-2xl"
+            >
+              <form onSubmit={handleConfirmAssignTechnician} className="space-y-4">
+                <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+                  <div>
+                    <h2 className="font-display text-lg font-bold text-[#F1F5F9]">
+                      {assignModalState.mode === 'reassign'
+                        ? 'Reassign Technician'
+                        : 'Assign Technician'}
+                    </h2>
+                    <p className="text-xs text-[#94A3B8]">{assignModalState.task.title}</p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isAssigningTech}
+                    onClick={() => setAssignModalState(null)}
+                    className="rounded-lg p-1 text-[#94A3B8] hover:text-[#F1F5F9]"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                {assignError && (
+                  <div className="rounded-xl border border-[#EF4444]/40 bg-[#EF4444]/10 p-3 text-xs text-[#F87171]">
+                    {assignError}
+                  </div>
+                )}
+
+                {techniciansError && (
+                  <div className="rounded-xl border border-[#EF4444]/40 bg-[#EF4444]/10 p-3 text-xs text-[#F87171]">
+                    {techniciansError}
+                  </div>
+                )}
+
+                {isLoadingTechnicians ? (
+                  <p className="py-6 text-center text-xs text-[#94A3B8]">
+                    Loading eligible technicians...
+                  </p>
+                ) : eligibleTechnicians.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-[#94A3B8]">
+                    No eligible active technicians found.
+                  </p>
+                ) : (
+                  <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+                    {eligibleTechnicians.map((tech) => {
+                      const w = tech.workload || {};
+                      return (
+                        <label
+                          key={tech._id}
+                          className={`flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3 text-xs transition-colors ${
+                            selectedTechnicianId === tech._id
+                              ? 'border-[#22D3EE] bg-[#22D3EE]/12'
+                              : 'border-slate-800 bg-[#080F1C]/80 hover:border-slate-600'
+                          }`}
+                        >
+                          <div className="flex items-start gap-2.5">
+                            <input
+                              type="radio"
+                              name="technicianId"
+                              checked={selectedTechnicianId === tech._id}
+                              onChange={() => setSelectedTechnicianId(tech._id)}
+                              className="mt-0.5"
+                            />
+                            <div>
+                              <p className="font-semibold text-[#F1F5F9]">{tech.fullName}</p>
+                              <p className="text-[11px] text-[#94A3B8]">
+                                {tech.email}
+                                {tech.department ? ` • ${tech.department}` : ''}
+                              </p>
+                              <p className="mt-1 text-[10px] text-[#94A3B8]">
+                                Assigned: {w.assigned ?? 0} • In Progress: {w.inProgress ?? 0} •
+                                Blocked: {w.blocked ?? 0} • Awaiting Review:{' '}
+                                {w.awaitingReview ?? 0}
+                              </p>
+                            </div>
+                          </div>
+                          <span className="shrink-0 rounded-full border border-[#22D3EE]/35 bg-[#22D3EE]/12 px-2 py-0.5 font-mono-tech text-[11px] text-[#22D3EE]">
+                            Active: {w.totalActive ?? 0}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-3 pt-2">
+                  <button
+                    type="button"
+                    disabled={isAssigningTech}
+                    onClick={() => setAssignModalState(null)}
+                    className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-[#F1F5F9]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isAssigningTech || !selectedTechnicianId}
+                    className="inline-flex items-center gap-2 rounded-xl bg-[#22D3EE] px-4 py-2 text-xs font-semibold text-[#080F1C] disabled:opacity-50"
+                  >
+                    {isAssigningTech && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    {assignModalState.mode === 'reassign' ? 'Reassign' : 'Assign'}
+                  </button>
+                </div>
+              </form>
+            </Motion.div>
+          </Motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ==================================================================== */}
+      {/* Maintenance Task Details Modal                                       */}
+      {/* ==================================================================== */}
+      <AnimatePresence>
+        {detailMaintTaskId && (
+          <Motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setDetailMaintTaskId(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm overflow-y-auto"
+          >
+            <Motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 12 }}
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              className="my-auto max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-700/80 bg-[#111C2E] p-6 shadow-2xl space-y-4"
+            >
+              <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+                <div>
+                  <span className="font-mono-tech text-[10px] uppercase text-[#22D3EE]">
+                    Maintenance Task Record
+                  </span>
+                  <h2 className="mt-0.5 font-display text-lg font-bold text-[#F1F5F9]">
+                    {detailMaintTaskData?.title || 'Loading Task Details...'}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDetailMaintTaskId(null)}
+                  className="rounded-lg p-1 text-[#94A3B8] hover:text-[#F1F5F9]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {isLoadingMaintDetail ? (
+                <p className="py-10 text-center text-xs text-[#94A3B8]">Loading task record...</p>
+              ) : maintDetailError ? (
+                <div className="rounded-xl border border-[#EF4444]/40 bg-[#EF4444]/10 p-4 text-xs text-[#F87171]">
+                  {maintDetailError}
+                </div>
+              ) : detailMaintTaskData ? (
+                (() => {
+                  const eq = getMaintEquipmentInfo(detailMaintTaskData);
+                  const lab = getMaintLabInfo(detailMaintTaskData);
+                  const techName = getMaintActorDisplayName(
+                    detailMaintTaskData.assignedTechnician
+                  );
+                  return (
+                    <div className="space-y-4 text-xs">
+                      <p className="leading-relaxed text-[#F1F5F9]">
+                        {detailMaintTaskData.description}
+                      </p>
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div className="rounded-xl border border-slate-800 bg-[#080F1C]/80 p-3">
+                          <span className="text-[#94A3B8]">Equipment</span>
+                          <p className="mt-0.5 font-semibold text-[#F1F5F9]">
+                            {eq.name} {eq.assetCode ? `(${eq.assetCode})` : ''}
+                          </p>
+                        </div>
+                        <div className="rounded-xl border border-slate-800 bg-[#080F1C]/80 p-3">
+                          <span className="text-[#94A3B8]">Laboratory</span>
+                          <p className="mt-0.5 font-semibold text-[#F1F5F9]">
+                            {lab.name} {lab.code ? `(${lab.code})` : ''}
+                          </p>
+                        </div>
+                        <div className="rounded-xl border border-slate-800 bg-[#080F1C]/80 p-3">
+                          <span className="text-[#94A3B8]">Assigned Technician</span>
+                          <p className="mt-0.5 font-semibold text-[#F1F5F9]">
+                            {techName || 'Unassigned'}
+                          </p>
+                        </div>
+                        <div className="rounded-xl border border-slate-800 bg-[#080F1C]/80 p-3">
+                          <span className="text-[#94A3B8]">Status &amp; Outcome</span>
+                          <p className="mt-0.5 font-semibold text-[#22D3EE]">
+                            {MAINTENANCE_STATUS_BADGE_MAP[detailMaintTaskData.status]?.label ||
+                              detailMaintTaskData.status}
+                            {detailMaintTaskData.outcome
+                              ? ` • ${
+                                  MAINTENANCE_OUTCOME_LABELS[detailMaintTaskData.outcome] ||
+                                  detailMaintTaskData.outcome
+                                }`
+                              : ''}
+                          </p>
+                        </div>
+                      </div>
+                      {(detailMaintTaskData.diagnosis ||
+                        detailMaintTaskData.workPerformed ||
+                        detailMaintTaskData.resolutionNotes ||
+                        detailMaintTaskData.blockedReason ||
+                        detailMaintTaskData.reviewNotes ||
+                        detailMaintTaskData.cancellationReason) && (
+                        <div className="space-y-2 rounded-xl border border-slate-800 bg-[#080F1C]/80 p-3.5">
+                          {detailMaintTaskData.diagnosis && (
+                            <p className="text-[#94A3B8]">
+                              <strong className="text-[#F1F5F9]">Diagnosis: </strong>
+                              {detailMaintTaskData.diagnosis}
+                            </p>
+                          )}
+                          {detailMaintTaskData.workPerformed && (
+                            <p className="text-[#94A3B8]">
+                              <strong className="text-[#F1F5F9]">Work Performed: </strong>
+                              {detailMaintTaskData.workPerformed}
+                            </p>
+                          )}
+                          {detailMaintTaskData.resolutionNotes && (
+                            <p className="text-[#94A3B8]">
+                              <strong className="text-[#F1F5F9]">Resolution Notes: </strong>
+                              {detailMaintTaskData.resolutionNotes}
+                            </p>
+                          )}
+                          {detailMaintTaskData.blockedReason && (
+                            <p className="text-[#FBBF24]">
+                              <strong>Blocked Reason: </strong>
+                              {detailMaintTaskData.blockedReason}
+                            </p>
+                          )}
+                          {detailMaintTaskData.reviewNotes && (
+                            <p className="text-[#94A3B8]">
+                              <strong className="text-[#F1F5F9]">Review Notes: </strong>
+                              {detailMaintTaskData.reviewNotes}
+                            </p>
+                          )}
+                          {detailMaintTaskData.cancellationReason && (
+                            <p className="text-[#F87171]">
+                              <strong>Cancellation Reason: </strong>
+                              {detailMaintTaskData.cancellationReason}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()
+              ) : null}
+
+              <div className="flex justify-end pt-2">
+                <button
+                  type="button"
+                  onClick={() => setDetailMaintTaskId(null)}
+                  className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-[#F1F5F9]"
+                >
+                  Close
+                </button>
+              </div>
+            </Motion.div>
+          </Motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ==================================================================== */}
+      {/* Review Maintenance Task Modal                                        */}
+      {/* ==================================================================== */}
+      <AnimatePresence>
+        {reviewModalTask && (
+          <Motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => !isSubmittingReview && setReviewModalTask(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm overflow-y-auto"
+          >
+            <Motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 12 }}
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              className="my-auto w-full max-w-lg rounded-2xl border border-[#8B5CF6]/45 bg-[#111C2E] p-6 shadow-2xl"
+            >
+              <form onSubmit={handleConfirmReviewSubmit} className="space-y-4">
+                <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+                  <div>
+                    <h2 className="font-display text-lg font-bold text-[#F1F5F9]">
+                      Review Submitted Maintenance
+                    </h2>
+                    <p className="text-xs text-[#94A3B8]">{reviewModalTask.title}</p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isSubmittingReview}
+                    onClick={() => setReviewModalTask(null)}
+                    className="rounded-lg p-1 text-[#94A3B8] hover:text-[#F1F5F9]"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <div className="rounded-xl border border-slate-800 bg-[#080F1C]/80 p-3.5 text-xs space-y-1.5">
+                  <p className="text-[#94A3B8]">
+                    <strong className="text-[#F1F5F9]">Submitted Outcome: </strong>
+                    {MAINTENANCE_OUTCOME_LABELS[reviewModalTask.outcome] ||
+                      reviewModalTask.outcome ||
+                      '—'}
+                  </p>
+                  {reviewModalTask.diagnosis && (
+                    <p className="text-[#94A3B8]">
+                      <strong className="text-[#F1F5F9]">Diagnosis: </strong>
+                      {reviewModalTask.diagnosis}
+                    </p>
+                  )}
+                  {reviewModalTask.workPerformed && (
+                    <p className="text-[#94A3B8]">
+                      <strong className="text-[#F1F5F9]">Work Performed: </strong>
+                      {reviewModalTask.workPerformed}
+                    </p>
+                  )}
+                  {reviewModalTask.resolutionNotes && (
+                    <p className="text-[#94A3B8]">
+                      <strong className="text-[#F1F5F9]">Resolution Notes: </strong>
+                      {reviewModalTask.resolutionNotes}
+                    </p>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setReviewDecisionMode('approve')}
+                    className={`rounded-xl border px-3 py-2 text-xs font-semibold ${
+                      reviewDecisionMode === 'approve'
+                        ? 'border-[#22C55E] bg-[#22C55E]/15 text-[#4ADE80]'
+                        : 'border-slate-800 bg-[#080F1C] text-[#94A3B8]'
+                    }`}
+                  >
+                    Approve &amp; Complete
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReviewDecisionMode('return')}
+                    className={`rounded-xl border px-3 py-2 text-xs font-semibold ${
+                      reviewDecisionMode === 'return'
+                        ? 'border-[#F59E0B] bg-[#F59E0B]/15 text-[#FBBF24]'
+                        : 'border-slate-800 bg-[#080F1C] text-[#94A3B8]'
+                    }`}
+                  >
+                    Return for Further Work
+                  </button>
+                </div>
+
+                {reviewDecisionMode === 'approve' && reviewModalTask.outcome === 'repaired' && (
+                  <label className="flex items-start gap-2.5 rounded-xl border border-slate-800 bg-[#080F1C]/80 p-3 text-xs text-[#F1F5F9]">
+                    <input
+                      type="checkbox"
+                      checked={restoreEquipmentChecked}
+                      onChange={(e) => setRestoreEquipmentChecked(e.target.checked)}
+                      className="mt-0.5 rounded border-slate-600"
+                    />
+                    <span>
+                      Restore equipment to <strong>Operational</strong> (requires no remaining
+                      confirmed faults and an active laboratory).
+                    </span>
+                  </label>
+                )}
+
+                {reviewModalError && (
+                  <div className="rounded-xl border border-[#EF4444]/40 bg-[#EF4444]/10 p-3 text-xs text-[#F87171]">
+                    {reviewModalError}
+                  </div>
+                )}
+
+                <div>
+                  <label
+                    htmlFor="maint-review-notes"
+                    className="mb-1.5 block text-xs font-medium text-[#F1F5F9]"
+                  >
+                    Review Notes (10–2000 characters) <span className="text-[#F87171]">*</span>
+                  </label>
+                  <textarea
+                    id="maint-review-notes"
+                    rows={3}
+                    value={reviewNotesInput}
+                    onChange={(e) => {
+                      setReviewNotesInput(e.target.value);
+                      if (reviewModalError) setReviewModalError('');
+                    }}
+                    className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/85 px-3.5 py-2 text-sm text-[#F1F5F9]"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-3 pt-2">
+                  <button
+                    type="button"
+                    disabled={isSubmittingReview}
+                    onClick={() => setReviewModalTask(null)}
+                    className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-[#F1F5F9]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSubmittingReview}
+                    className="inline-flex items-center gap-2 rounded-xl bg-[#8B5CF6] px-4 py-2 text-xs font-semibold text-[#F1F5F9] disabled:opacity-60"
+                  >
+                    {isSubmittingReview && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    {reviewDecisionMode === 'approve' ? 'Approve Maintenance' : 'Return Task'}
+                  </button>
+                </div>
+              </form>
+            </Motion.div>
+          </Motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ==================================================================== */}
+      {/* Cancel Maintenance Task Modal                                        */}
+      {/* ==================================================================== */}
+      <AnimatePresence>
+        {cancelMaintModalTask && (
+          <Motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => !isCancellingMaint && setCancelMaintModalTask(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          >
+            <Motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 12 }}
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              className="w-full max-w-md rounded-2xl border border-[#EF4444]/40 bg-[#111C2E] p-6 shadow-2xl"
+            >
+              <form onSubmit={handleConfirmCancelMaint} className="space-y-4">
+                <h2 className="font-display text-lg font-bold text-[#F1F5F9]">
+                  Cancel Maintenance Task
+                </h2>
+                <p className="text-xs text-[#94A3B8]">
+                  Cancelling after maintenance has started leaves equipment marked faulty and
+                  returns linked corrective fault reports to verified.
+                </p>
+
+                {cancelMaintError && (
+                  <div className="rounded-xl border border-[#EF4444]/40 bg-[#EF4444]/10 p-3 text-xs text-[#F87171]">
+                    {cancelMaintError}
+                  </div>
+                )}
+
+                <div>
+                  <label
+                    htmlFor="cancel-maint-reason"
+                    className="mb-1.5 block text-xs font-medium text-[#F1F5F9]"
+                  >
+                    Cancellation Reason (5–1000 characters){' '}
+                    <span className="text-[#F87171]">*</span>
+                  </label>
+                  <textarea
+                    id="cancel-maint-reason"
+                    rows={3}
+                    value={cancelMaintReason}
+                    onChange={(e) => {
+                      setCancelMaintReason(e.target.value);
+                      if (cancelMaintError) setCancelMaintError('');
+                    }}
+                    className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/85 px-3.5 py-2 text-sm text-[#F1F5F9]"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-3 pt-2">
+                  <button
+                    type="button"
+                    disabled={isCancellingMaint}
+                    onClick={() => setCancelMaintModalTask(null)}
+                    className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-[#F1F5F9]"
+                  >
+                    Keep Task
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isCancellingMaint}
+                    className="inline-flex items-center gap-2 rounded-xl bg-[#EF4444] px-4 py-2 text-xs font-semibold text-[#F1F5F9] disabled:opacity-60"
+                  >
+                    {isCancellingMaint && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    Confirm Cancel
+                  </button>
+                </div>
+              </form>
+            </Motion.div>
+          </Motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ==================================================================== */}
+      {/* Review Spare-Part Request Modal (Approve / Reject)                   */}
+      {/* ==================================================================== */}
+      <AnimatePresence>
+        {reviewSparePartModalState && (
+          <Motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => !isSubmittingSpareReview && setReviewSparePartModalState(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          >
+            <Motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 12 }}
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="admin-review-spare-part-title"
+              className="w-full max-w-md rounded-2xl border border-slate-700/80 bg-[#111C2E] p-6 shadow-2xl"
+            >
+              <form onSubmit={handleSubmitSparePartReview} className="space-y-4">
+                <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+                  <div>
+                    <h2
+                      id="admin-review-spare-part-title"
+                      className="font-display text-lg font-bold text-[#F1F5F9]"
+                    >
+                      {reviewSparePartModalState.decision === 'approved'
+                        ? 'Approve Spare-Part Request'
+                        : 'Reject Spare-Part Request'}
+                    </h2>
+                    <p className="text-xs text-[#94A3B8]">
+                      {reviewSparePartModalState.request.inventoryItemId?.name || 'Inventory Item'}{' '}
+                      • Requested: {reviewSparePartModalState.request.quantityRequested}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isSubmittingSpareReview}
+                    onClick={() => setReviewSparePartModalState(null)}
+                    className="rounded-lg p-1 text-[#94A3B8] hover:text-[#F1F5F9]"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                {spareReviewError && (
+                  <div className="flex items-start gap-2 rounded-xl border border-[#EF4444]/40 bg-[#EF4444]/10 p-3 text-xs text-[#F87171]">
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>{spareReviewError}</span>
+                  </div>
+                )}
+
+                {reviewSparePartModalState.decision === 'approved' && (
+                  <div>
+                    <label
+                      htmlFor="admin-spare-approved-qty"
+                      className="mb-1.5 block text-xs font-medium text-[#F1F5F9]"
+                    >
+                      Approved Quantity (1 to {reviewSparePartModalState.request.quantityRequested}
+                      ) <span className="text-[#F87171]">*</span>
+                    </label>
+                    <input
+                      id="admin-spare-approved-qty"
+                      type="number"
+                      min="1"
+                      max={reviewSparePartModalState.request.quantityRequested}
+                      step="1"
+                      value={spareApprovedQtyInput}
+                      onChange={(e) => {
+                        setSpareApprovedQtyInput(e.target.value);
+                        if (spareReviewError) setSpareReviewError('');
+                      }}
+                      disabled={isSubmittingSpareReview}
+                      className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/85 px-3.5 py-2.5 text-sm text-[#F1F5F9] focus:border-[#22D3EE] focus:outline-none"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <label
+                      htmlFor="admin-spare-review-notes"
+                      className="text-xs font-medium text-[#F1F5F9]"
+                    >
+                      Review Notes (Optional)
+                    </label>
+                    <span className="font-mono-tech text-[11px] text-[#94A3B8]">
+                      {spareReviewNotesInput.trim().length}/500
+                    </span>
+                  </div>
+                  <textarea
+                    id="admin-spare-review-notes"
+                    rows={3}
+                    value={spareReviewNotesInput}
+                    onChange={(e) => {
+                      setSpareReviewNotesInput(e.target.value);
+                      if (spareReviewError) setSpareReviewError('');
+                    }}
+                    disabled={isSubmittingSpareReview}
+                    placeholder="Optional notes for the requesting technician (max 500 characters)..."
+                    className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/85 px-3.5 py-2 text-sm text-[#F1F5F9] placeholder-[#94A3B8]/50 focus:border-[#22D3EE] focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex items-center justify-end gap-3 pt-2">
+                  <button
+                    type="button"
+                    disabled={isSubmittingSpareReview}
+                    onClick={() => setReviewSparePartModalState(null)}
+                    className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-[#F1F5F9]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSubmittingSpareReview}
+                    className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-60 ${
+                      reviewSparePartModalState.decision === 'approved'
+                        ? 'bg-[#22C55E] text-[#080F1C] hover:bg-[#4ADE80]'
+                        : 'bg-[#EF4444] text-[#F1F5F9] hover:bg-[#F87171]'
+                    }`}
+                  >
+                    {isSubmittingSpareReview && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    {reviewSparePartModalState.decision === 'approved'
+                      ? 'Confirm Approval'
+                      : 'Confirm Rejection'}
+                  </button>
+                </div>
+              </form>
+            </Motion.div>
+          </Motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ==================================================================== */}
+      {/* Issue Approved Spare Parts Modal                                     */}
+      {/* ==================================================================== */}
+      <AnimatePresence>
+        {issueSparePartModalRequest && (
+          <Motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => !isIssuingSpareParts && setIssueSparePartModalRequest(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          >
+            <Motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 12 }}
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="admin-issue-spare-parts-title"
+              className="w-full max-w-md rounded-2xl border border-[#22D3EE]/40 bg-[#111C2E] p-6 shadow-2xl"
+            >
+              {(() => {
+                const req = issueSparePartModalRequest;
+                const itemObj =
+                  req.inventoryItemId && typeof req.inventoryItemId === 'object'
+                    ? req.inventoryItemId
+                    : null;
+                const liveInv = itemObj?._id
+                  ? inventoryByIdMap.get(itemObj._id) || itemObj
+                  : null;
+                const remainingApproved = Math.max(
+                  (req.quantityApproved ?? 0) - (req.quantityIssued ?? 0),
+                  0
+                );
+                const unitLabel = liveInv?.unit ? ` ${liveInv.unit}` : '';
+
+                return (
+                  <form onSubmit={handleSubmitIssueSpareParts} className="space-y-4">
+                    <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+                      <div>
+                        <h2
+                          id="admin-issue-spare-parts-title"
+                          className="font-display text-lg font-bold text-[#F1F5F9]"
+                        >
+                          Issue Approved Spare Parts
+                        </h2>
+                        <p className="text-xs text-[#94A3B8]">
+                          {liveInv?.name || 'Inventory Item'}
+                          {liveInv?.sku ? ` (${liveInv.sku})` : ''}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isIssuingSpareParts}
+                        onClick={() => setIssueSparePartModalRequest(null)}
+                        className="rounded-lg p-1 text-[#94A3B8] hover:text-[#F1F5F9]"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5 rounded-xl border border-slate-800 bg-[#080F1C]/80 p-3.5 text-xs">
+                      <div>
+                        <span className="text-[#94A3B8]">Approved</span>
+                        <p className="font-mono-tech font-semibold text-[#F1F5F9]">
+                          {req.quantityApproved ?? 0}
+                          {unitLabel}
+                        </p>
+                      </div>
+                      <div>
+                        <span className="text-[#94A3B8]">Already Issued</span>
+                        <p className="font-mono-tech font-semibold text-[#4ADE80]">
+                          {req.quantityIssued ?? 0}
+                          {unitLabel}
+                        </p>
+                      </div>
+                      <div>
+                        <span className="text-[#94A3B8]">Remaining Approved</span>
+                        <p className="font-mono-tech font-semibold text-[#22D3EE]">
+                          {remainingApproved}
+                          {unitLabel}
+                        </p>
+                      </div>
+                      <div>
+                        <span className="text-[#94A3B8]">Available Stock</span>
+                        <p className="font-mono-tech font-semibold text-[#F1F5F9]">
+                          {typeof liveInv?.quantity === 'number'
+                            ? `${liveInv.quantity}${unitLabel}`
+                            : '—'}
+                        </p>
+                      </div>
+                    </div>
+
+                    {issueSpareError && (
+                      <div className="flex items-start gap-2 rounded-xl border border-[#EF4444]/40 bg-[#EF4444]/10 p-3 text-xs text-[#F87171]">
+                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                        <span>{issueSpareError}</span>
+                      </div>
+                    )}
+
+                    <div>
+                      <label
+                        htmlFor="admin-issue-spare-qty"
+                        className="mb-1.5 block text-xs font-medium text-[#F1F5F9]"
+                      >
+                        Quantity to Issue (1 to {remainingApproved}){' '}
+                        <span className="text-[#F87171]">*</span>
+                      </label>
+                      <input
+                        id="admin-issue-spare-qty"
+                        type="number"
+                        min="1"
+                        max={remainingApproved}
+                        step="1"
+                        value={issueQtyInput}
+                        onChange={(e) => {
+                          setIssueQtyInput(e.target.value);
+                          if (issueSpareError) setIssueSpareError('');
+                        }}
+                        disabled={isIssuingSpareParts}
+                        className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/85 px-3.5 py-2.5 text-sm text-[#F1F5F9] focus:border-[#22D3EE] focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="flex items-start gap-2 rounded-xl border border-[#22D3EE]/30 bg-[#080F1C]/75 p-3 text-xs text-[#94A3B8]">
+                      <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#22D3EE]" />
+                      <span>
+                        Issuing parts deducts inventory stock and records a stock-out transaction on
+                        the backend automatically.
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-3 pt-2">
+                      <button
+                        type="button"
+                        disabled={isIssuingSpareParts}
+                        onClick={() => setIssueSparePartModalRequest(null)}
+                        className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-[#F1F5F9]"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={isIssuingSpareParts || remainingApproved < 1}
+                        className="inline-flex items-center gap-2 rounded-xl bg-[#22D3EE] px-4 py-2 text-xs font-semibold text-[#080F1C] disabled:opacity-60"
+                      >
+                        {isIssuingSpareParts && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                        {isIssuingSpareParts ? 'Issuing...' : 'Issue Parts'}
+                      </button>
+                    </div>
+                  </form>
+                );
+              })()}
+            </Motion.div>
+          </Motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ==================================================================== */}
+      {/* Review Procurement Request Modal (Approve / Reject)                  */}
+      {/* ==================================================================== */}
+      <AnimatePresence>
+        {reviewProcurementModalState && (
+          <Motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => !isSubmittingProcReview && setReviewProcurementModalState(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          >
+            <Motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 12 }}
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="admin-review-procurement-title"
+              className="w-full max-w-md rounded-2xl border border-slate-700/80 bg-[#111C2E] p-6 shadow-2xl"
+            >
+              <form onSubmit={handleSubmitProcurementReview} className="space-y-4">
+                <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+                  <div>
+                    <h2
+                      id="admin-review-procurement-title"
+                      className="font-display text-lg font-bold text-[#F1F5F9]"
+                    >
+                      {reviewProcurementModalState.decision === 'approved'
+                        ? 'Approve Procurement Request'
+                        : 'Reject Procurement Request'}
+                    </h2>
+                    <p className="text-xs text-[#94A3B8]">
+                      {reviewProcurementModalState.request.inventoryItemId?.name ||
+                        'Inventory Item'}
+                      {reviewProcurementModalState.request.inventoryItemId?.sku
+                        ? ` (${reviewProcurementModalState.request.inventoryItemId.sku})`
+                        : ''}{' '}
+                      • Requested: {reviewProcurementModalState.request.quantityRequested}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isSubmittingProcReview}
+                    onClick={() => setReviewProcurementModalState(null)}
+                    className="rounded-lg p-1 text-[#94A3B8] hover:text-[#F1F5F9]"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                {procReviewError && (
+                  <div className="flex items-start gap-2 rounded-xl border border-[#EF4444]/40 bg-[#EF4444]/10 p-3 text-xs text-[#F87171]">
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>{procReviewError}</span>
+                  </div>
+                )}
+
+                {reviewProcurementModalState.decision === 'approved' && (
+                  <div>
+                    <label
+                      htmlFor="admin-proc-approved-qty"
+                      className="mb-1.5 block text-xs font-medium text-[#F1F5F9]"
+                    >
+                      Approved Quantity (1 to{' '}
+                      {reviewProcurementModalState.request.quantityRequested}){' '}
+                      <span className="text-[#F87171]">*</span>
+                    </label>
+                    <input
+                      id="admin-proc-approved-qty"
+                      type="number"
+                      min="1"
+                      max={reviewProcurementModalState.request.quantityRequested}
+                      step="1"
+                      value={procApprovedQtyInput}
+                      onChange={(e) => {
+                        setProcApprovedQtyInput(e.target.value);
+                        if (procReviewError) setProcReviewError('');
+                      }}
+                      disabled={isSubmittingProcReview}
+                      className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/85 px-3.5 py-2.5 text-sm text-[#F1F5F9] focus:border-[#22D3EE] focus:outline-none"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <label
+                      htmlFor="admin-proc-review-notes"
+                      className="text-xs font-medium text-[#F1F5F9]"
+                    >
+                      Review Notes (Optional)
+                    </label>
+                    <span className="font-mono-tech text-[11px] text-[#94A3B8]">
+                      {procReviewNotesInput.trim().length}/1000
+                    </span>
+                  </div>
+                  <textarea
+                    id="admin-proc-review-notes"
+                    rows={3}
+                    value={procReviewNotesInput}
+                    onChange={(e) => {
+                      setProcReviewNotesInput(e.target.value);
+                      if (procReviewError) setProcReviewError('');
+                    }}
+                    disabled={isSubmittingProcReview}
+                    placeholder="Optional notes for the requesting lab assistant (max 1000 characters)..."
+                    className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/85 px-3.5 py-2 text-sm text-[#F1F5F9] placeholder-[#94A3B8]/50 focus:border-[#22D3EE] focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex items-center justify-end gap-3 pt-2">
+                  <button
+                    type="button"
+                    disabled={isSubmittingProcReview}
+                    onClick={() => setReviewProcurementModalState(null)}
+                    className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-[#F1F5F9]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSubmittingProcReview}
+                    className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-60 ${
+                      reviewProcurementModalState.decision === 'approved'
+                        ? 'bg-[#22C55E] text-[#080F1C] hover:bg-[#4ADE80]'
+                        : 'bg-[#EF4444] text-[#F1F5F9] hover:bg-[#F87171]'
+                    }`}
+                  >
+                    {isSubmittingProcReview && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    {reviewProcurementModalState.decision === 'approved'
+                      ? 'Confirm Approval'
+                      : 'Confirm Rejection'}
+                  </button>
+                </div>
+              </form>
+            </Motion.div>
+          </Motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ==================================================================== */}
+      {/* Receive Procurement Stock Modal                                      */}
+      {/* ==================================================================== */}
+      <AnimatePresence>
+        {receiveStockModalRequest && (
+          <Motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => !isReceivingProcStock && setReceiveStockModalRequest(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          >
+            <Motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 12 }}
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="admin-receive-procurement-stock-title"
+              className="w-full max-w-md rounded-2xl border border-[#22D3EE]/40 bg-[#111C2E] p-6 shadow-2xl"
+            >
+              {(() => {
+                const req = receiveStockModalRequest;
+                const itemObj =
+                  req.inventoryItemId && typeof req.inventoryItemId === 'object'
+                    ? req.inventoryItemId
+                    : null;
+                const liveInv = itemObj?._id
+                  ? inventoryByIdMap.get(itemObj._id) || itemObj
+                  : itemObj;
+                const remainingApproved = Math.max(
+                  (req.quantityApproved ?? 0) - (req.quantityReceived ?? 0),
+                  0
+                );
+                const unitLabel = liveInv?.unit ? ` ${liveInv.unit}` : '';
+
+                return (
+                  <form onSubmit={handleSubmitReceiveProcurementStock} className="space-y-4">
+                    <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+                      <div>
+                        <h2
+                          id="admin-receive-procurement-stock-title"
+                          className="font-display text-lg font-bold text-[#F1F5F9]"
+                        >
+                          Receive Procurement Stock
+                        </h2>
+                        <p className="text-xs text-[#94A3B8]">
+                          {liveInv?.name || 'Inventory Item'}
+                          {liveInv?.sku ? ` (${liveInv.sku})` : ''}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isReceivingProcStock}
+                        onClick={() => setReceiveStockModalRequest(null)}
+                        className="rounded-lg p-1 text-[#94A3B8] hover:text-[#F1F5F9]"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5 rounded-xl border border-slate-800 bg-[#080F1C]/80 p-3.5 text-xs">
+                      <div>
+                        <span className="text-[#94A3B8]">Approved</span>
+                        <p className="font-mono-tech font-semibold text-[#F1F5F9]">
+                          {req.quantityApproved ?? 0}
+                          {unitLabel}
+                        </p>
+                      </div>
+                      <div>
+                        <span className="text-[#94A3B8]">Already Received</span>
+                        <p className="font-mono-tech font-semibold text-[#4ADE80]">
+                          {req.quantityReceived ?? 0}
+                          {unitLabel}
+                        </p>
+                      </div>
+                      <div>
+                        <span className="text-[#94A3B8]">Remaining Approved</span>
+                        <p className="font-mono-tech font-semibold text-[#22D3EE]">
+                          {remainingApproved}
+                          {unitLabel}
+                        </p>
+                      </div>
+                      <div>
+                        <span className="text-[#94A3B8]">Current Stock</span>
+                        <p className="font-mono-tech font-semibold text-[#F1F5F9]">
+                          {typeof liveInv?.quantity === 'number'
+                            ? `${liveInv.quantity}${unitLabel}`
+                            : '—'}
+                        </p>
+                      </div>
+                    </div>
+
+                    {receiveStockError && (
+                      <div className="flex items-start gap-2 rounded-xl border border-[#EF4444]/40 bg-[#EF4444]/10 p-3 text-xs text-[#F87171]">
+                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                        <span>{receiveStockError}</span>
+                      </div>
+                    )}
+
+                    <div>
+                      <label
+                        htmlFor="admin-receive-proc-qty"
+                        className="mb-1.5 block text-xs font-medium text-[#F1F5F9]"
+                      >
+                        Quantity Received (1 to {remainingApproved}){' '}
+                        <span className="text-[#F87171]">*</span>
+                      </label>
+                      <input
+                        id="admin-receive-proc-qty"
+                        type="number"
+                        min="1"
+                        max={remainingApproved}
+                        step="1"
+                        value={receiveQtyInput}
+                        onChange={(e) => {
+                          setReceiveQtyInput(e.target.value);
+                          if (receiveStockError) setReceiveStockError('');
+                        }}
+                        disabled={isReceivingProcStock}
+                        className="w-full rounded-xl border border-slate-700 bg-[#080F1C]/85 px-3.5 py-2.5 text-sm text-[#F1F5F9] focus:border-[#22D3EE] focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="flex items-start gap-2 rounded-xl border border-[#22D3EE]/30 bg-[#080F1C]/75 p-3 text-xs text-[#94A3B8]">
+                      <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#22D3EE]" />
+                      <span>
+                        Receiving stock increments inventory quantity and records a stock-in
+                        transaction on the backend automatically.
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-3 pt-2">
+                      <button
+                        type="button"
+                        disabled={isReceivingProcStock}
+                        onClick={() => setReceiveStockModalRequest(null)}
+                        className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-[#F1F5F9]"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={isReceivingProcStock || remainingApproved < 1}
+                        className="inline-flex items-center gap-2 rounded-xl bg-[#22D3EE] px-4 py-2 text-xs font-semibold text-[#080F1C] disabled:opacity-60"
+                      >
+                        {isReceivingProcStock && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                        {isReceivingProcStock ? 'Recording...' : 'Confirm Receipt'}
+                      </button>
+                    </div>
+                  </form>
+                );
+              })()}
             </Motion.div>
           </Motion.div>
         )}

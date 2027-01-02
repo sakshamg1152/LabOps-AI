@@ -476,5 +476,65 @@ export const removeLabAssistant = asyncHandler(async (req, res) => {
 });
 
 
+export const reactivateLaboratory = asyncHandler(async (req, res) => {
+    const { laboratoryId } = req.params;
+
+    if (!mongoose.isObjectIdOrHexString(laboratoryId)) {
+        throw new ApiError(400, "Invalid laboratory ID");
+    }
+
+    const laboratory = await withTransaction(async (session) => {
+        const existingLaboratory = await Laboratory.findOne({
+            _id: laboratoryId,
+            collegeId: req.college._id
+        }).session(session);
+
+        if (!existingLaboratory) {
+            throw new ApiError(404, "Laboratory not found");
+        }
+
+        if (existingLaboratory.isActive) {
+            throw new ApiError(409, "Laboratory is already active");
+        }
+
+        const updatedLaboratory = await Laboratory.findOneAndUpdate(
+            {
+                _id: laboratoryId,
+                collegeId: req.college._id,
+                isActive: false
+            },
+            {
+                $set: {
+                    isActive: true
+                }
+            },
+            {
+                new: true,
+                runValidators: true,
+                session
+            }
+        );
+
+        if (!updatedLaboratory) {
+            throw new ApiError(
+                409,
+                "Laboratory status changed; please try again"
+            );
+        }
+
+        return updatedLaboratory;
+    });
+
+    return res.status(200).json(
+        new ApiResponse(
+            200,
+            laboratory,
+            "Laboratory reactivated successfully"
+        )
+    );
+});
+
+
+
 
 
